@@ -218,10 +218,34 @@ that failed (0 for the root):
 `LIMIT_PER_OPERATION`, `LIMIT_TOTAL`, `DISPLAY_MISMATCH`, `ROOT_POLICY`, `ATTESTATION_UNTRUSTED`,
 `ATTESTATION_INVALID`, `ATTESTATION_REVOKED`, `ROLE_EXCEEDED`, `STATUS_UNAVAILABLE`, `STATUS_UNTRUSTED`,
 `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS`, `IDEMPOTENCY_UNRESOLVED`, `ALREADY_EXECUTED`,
-`INTERNAL`.
+`IDEMPOTENCY_REQUIRED`, `DUPLICATE_SUSPECTED`, `MANDATE_TOO_BROAD`, `INTERNAL`.
 
 A verifier MUST deny when in doubt: an unreachable status list, a store that fails and an unknown member
 all lead to DENY.
+
+### 6.1 Payment safeguards
+
+A relying party that moves money MAY apply these policies. They add refusals to the checks above and never
+allow what those checks refuse; agents and wallets sign nothing new. A call moves money unless the relying
+party declared that it moves none.
+
+- **Required idempotency.** A call that moves money without `idem` is refused with `IDEMPOTENCY_REQUIRED`,
+  after the scope checks (step 7). The relying party keeps idempotency keys (section 5.1).
+- **Duplicates.** The relying party remembers each payment under the hash of the canonical JSON of
+  `{ "typ": "plenipo-duplicate", "root": hash(canonical JSON of the root mandate), "fp": <fingerprint> }`,
+  where the fingerprint is that of section 5.1; the audience is left out, so the same payment through two
+  channels of one relying party is one payment. Between steps 9 and 10, a call whose record is held by an
+  attempt that executed, is running or has an unknown outcome is refused with `DUPLICATE_SUSPECTED`; its
+  nonce is consumed first, so a captured copy of an earlier call is answered `REPLAY`. Records follow the life of idempotency keys: claimed atomically, kept for the
+  relying party's duplicate window when executed, freed when the payment certainly did not run, and settled
+  by the reconciliation of the spending reservation. The retry of one intention with the same `idem` is
+  answered by step 9 and never reaches this check. A new root approved by the person starts a new scope.
+- **Narrow mandates.** A relying party MAY refuse, with `MANDATE_TOO_BROAD`, a payment under a chain in which
+  no mandate restricts counterparties, no mandate sets a total limit, or a mandate names counterparties by
+  wildcard; and, with `COUNTERPARTY_NOT_PERMITTED`, a counterparty with a punycode (`xn--`) label, which a
+  person may read as another name.
+
+`IDEMPOTENCY_REQUIRED` is answered with 400, as the IETF draft on the Idempotency-Key header does for a missing key, `DUPLICATE_SUSPECTED` with 409 and `MANDATE_TOO_BROAD` with 403.
 
 ## 7. HTTP binding
 
@@ -290,6 +314,10 @@ section 6 describes the maximum age of status lists. Mandates, roots and delegat
 (`v` stays `0.1`). A verifier of profile 0.1 ignores `idem`, which is why agents send it only to relying
 parties that keep idempotency keys.
 
-Later additions within profile 0.2 (library 0.6.0): the deny code `STATUS_UNTRUSTED`, which takes the
+Later additions within profile 0.2 (library 0.9.0): the payment safeguards of section 6.1 and their deny codes
+`IDEMPOTENCY_REQUIRED`, `DUPLICATE_SUSPECTED` and `MANDATE_TOO_BROAD`. They are relying party policy: what
+agents and wallets sign does not change.
+
+Earlier additions within profile 0.2 (library 0.6.0): the deny code `STATUS_UNTRUSTED`, which takes the
 place of `PID_REVOKED`, `REVOKED` and `ATTESTATION_REVOKED` when a status list cannot be trusted (section 6),
 and the `exp` of the request object (section 3). Neither changes what agents or wallets sign.
