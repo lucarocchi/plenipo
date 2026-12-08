@@ -69,6 +69,34 @@ What a real run with EU test PIDs needs from the verifier, learned on 15 Novembe
 - a request that the person approves within the session lifetime (10 minutes by
   default): the request object does not yet tell the wallet (#51).
 
+## Over the Digital Credentials API
+
+`createMandateRequest({ dcApi: { origins } })` builds the same request for the
+W3C Digital Credentials API (spec section 3.1): signed, `response_mode`
+`dc_api.jwt`, `expected_origins`, no `response_uri` or `state`. It returns
+`digitalRequest`, the argument of `navigator.credentials.get({ digital })` or of
+Android Credential Manager (`GetDigitalCredentialOption`). The answer the API
+returns, `{ protocol, data }`, goes to `handleDcApiMandateResponse`, which
+requires the key binding `aud` to be `origin:<origin>` for a listed origin.
+
+- `origins` come from the platform's configuration. A caller may pick one of
+  them with `dcApi.origin`, which is refused when it is not in `origins`. For
+  an Android app, the origin is `android:apk-key-hash:` and the base64url
+  SHA-256 of the certificate that signs the app as installed (`apksigner
+  verify --print-certs`, or the app signing key shown by Play Console when
+  Play App Signing is used, not the upload key). Debug and release builds
+  have different origins. Web origins are https only, also during development.
+- A page calls the API from a user gesture: the browser asks the person every
+  time. It checks
+  `DigitalCredential.userAgentAllowsProtocol('openid4vp-v1-signed')` first and
+  falls back to the QR code or link when it is false.
+
+| Platform | Status (December 2026) |
+| --- | --- |
+| Android | **Works**, from Chrome 141+ and from native apps through Credential Manager. The EUDI reference wallet fork enables the DC API with `openid4vp-v1-signed`; it approved `plenipo_mandate` requests from both, and refused a request whose `expected_origins` did not list the caller (#117). |
+| iOS 26 | **No.** Safari and the platform API accept only `org-iso-mdoc` over the DC API, which has no transaction data. The QR code or `openid4vp://` link stays the way. |
+| Firefox | Does not implement the DC API. |
+
 ## Towards a standard type
 
 The plan is to map `plenipo_mandate` onto a type that wallets will ship anyway.

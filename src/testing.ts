@@ -582,6 +582,18 @@ export interface TestWallet {
    * and the transaction data, asks the person, and returns the body to POST to response_uri.
    */
   respond(request: string | Record<string, unknown>, policy?: WalletRequestPolicy): Promise<Record<string, unknown>>;
+  /**
+   * Handles a request received through the Digital Credentials API, as a wallet does when the platform
+   * (Android Credential Manager, or a browser) hands it the request together with the caller's origin.
+   * Takes the `openid4vp-v1-signed` entry of `{ requests: [...] }`, refuses the request when `origin` is not in
+   * its `expected_origins`, binds the key binding JWT to `origin:<origin>` (OpenID4VP 1.0, Appendix A.4) and
+   * returns what the API returns to the caller: `{ protocol, data }`.
+   */
+  respondDcApi(
+    request: { requests: Array<{ protocol: string; data: unknown }> },
+    origin: string,
+    policy?: WalletRequestPolicy,
+  ): Promise<{ protocol: string; data: Record<string, unknown> }>;
 }
 
 interface HeldCredential {
@@ -655,6 +667,113 @@ export async function createTestWallet(walletOpts: TestWalletOptions = {}): Prom
     });
   }
 
+  /**
+   * Answers an OpenID4VP request. `origin` is set for the Digital Credentials API: the request must then be
+   * signed and list the origin in `expected_origins`, the key binding JWT is bound to the origin, and the
+   * response carries no `state`.
+   */
+  async function answer(request: string | Record<string, unknown>, policy: WalletRequestPolicy, origin?: string): Promise<Record<string, unknown>> {
+    const params = (typeof request === 'string' ? decodeJwt(request) : request) as Record<string, any>;
+    const state = origin === undefined ? params.state : undefined;
+    // A DC API request reaches a wallet only through the platform, which reports the origin.
+    if (origin === undefined && String(params.response_mode).startsWith('dc_api')) return { error: 'invalid_request' };
+    if (origin !== undefined) {
+      // OpenID4VP 1.0, A.2: a signed request carries expected_origins, which the wallet compares to the origin.
+      if (typeof request !== 'string') return { error: 'invalid_request' };
+      if (!Array.isArray(params.expected_origins) || !params.expected_origins.includes(origin)) return { error: 'invalid_request' };
+      if (params.response_mode !== 'dc_api' && params.response_mode !== 'dc_api.jwt') return { error: 'invalid_request' };
+    }
+    const clientId = String(params.client_id ?? '');
+    const prefix = clientId.includes(':') ? clientId.slice(0, clientId.indexOf(':')) : '';
+    if (walletOpts.clientIdPrefixes && !walletOpts.clientIdPrefixes.includes(prefix)) return { error: 'invalid_client', state };
+    if (walletOpts.checkX509Hash && prefix === 'x509_hash') {
+      if (typeof request !== 'string') return { error: 'invalid_request', state };
+      const leaf = (decodeProtectedHeader(request).x5c as string[] | undefined)?.[0];
+      const hash = leaf ? createHash('sha256').update(Buffer.from(leaf, 'base64')).digest('base64url') : undefined;
+      if (clientId !== `x509_hash:${hash}`) return { error: 'invalid_client', state };
+    }
+    const pidVct = pid ? String((decodeJwt(pid.split('~')[0]) as Record<string, unknown>).vct) : PID_VCT;
+    const queries = params.dcql_query?.credentials;
+    const first = Array.isArray(queries) ? queries[0] : undefined;
+    if (!first || first.format !== 'dc+sd-jwt' || !first.meta?.vct_values?.includes(pidVct)) {
+      return { error: 'invalid_request', state };
+    }
+    if (!pid) return { error: 'access_denied', state };
+    // Match every credential query against what the wallet holds.
+    const held = new Map<string, HeldCredential>();
+    held.set(first.id, { sdjwt: pid, vct: pidVct, privateJwk: holder.privateKey as JWK, transactionDataTypes: [] });
+    for (const q of queries.slice(1)) {
+      if (q?.format !== 'dc+sd-jwt' || typeof q.id !== 'string' || held.has(q.id)) return { error: 'invalid_request', state };
+      const c =
+        others.find((o) => q.meta?.vct_values?.includes(o.vct)) ??
+        (q.meta?.vct_values?.includes(PID_VCT) ? held.get(first.id) : undefined);
+      if (!c) return { error: 'access_denied', state };
+      held.set(q.id, c);
+    }
+
+    const txData: string[] = params.transaction_data ?? [];
+    const boundTo = new Map<string, string[]>(); // query id -> transaction data it signs
+    for (const t of txData) {
+      let decoded: Record<string, any>;
+      try {
+        decoded = JSON.parse(fromBase64url(t));
+      } catch {
+        return { error: 'invalid_transaction_data', state };
+      }
+      const ids: unknown = decoded.credential_ids;
+      const targets = Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string' && held.has(i)) : [];
+      // A real wallet refuses transaction data types it does not support.
+      if (decoded.type === TX_DATA_TYPE) {
+        if (policy.approve && !policy.approve(decoded.mandate)) return { error: 'access_denied', state };
+        if (targets.length === 0) targets.push(first.id);
+      } else if (decoded.type === EMANDATE_TX_DATA_TYPE || targets.some((id) => held.get(id)!.transactionDataTypes.includes(decoded.type))) {
+        if (targets.length === 0 || !Array.isArray(ids) || targets.length !== ids.length) return { error: 'invalid_transaction_data', state };
+        for (const id of targets) {
+          const c = held.get(id)!;
+          const allowed = c.transactionDataTypes.includes(decoded.type) || (walletOpts.emandateOnPid === true && c.vct === PID_VCT && decoded.type === EMANDATE_TX_DATA_TYPE);
+          if (!allowed) return { error: 'invalid_transaction_data', state };
+        }
+        if (!ts12EmandateValid(decoded.payload)) return { error: 'invalid_transaction_data', state };
+      } else {
+        return { error: 'invalid_transaction_data', state };
+      }
+      if (policy.approveTransaction && !policy.approveTransaction(decoded)) return { error: 'access_denied', state };
+      for (const id of targets) boundTo.set(id, [...(boundTo.get(id) ?? []), t]);
+    }
+
+    const vpToken: Record<string, string[]> = {};
+    for (const q of queries) {
+      const c = held.get(q.id)!;
+      const signs = boundTo.get(q.id) ?? [];
+      // OpenID4VP 1.0, A.4: over the DC API the audience is the origin, even for signed requests.
+      const aud = origin === undefined ? params.client_id : `origin:${origin}`;
+      const kb: Record<string, unknown> = { iat: nowSeconds(), aud, nonce: params.nonce };
+      if (signs.length) {
+        kb.transaction_data_hashes = signs.map((t) => sha256(t));
+        kb.transaction_data_hashes_alg = 'sha-256';
+      }
+      if (c.transactionDataTypes.length) {
+        // TS12 section 3.6: authentication code, response mode and the factors used.
+        kb.jti = crypto.randomUUID();
+        kb.response_mode = params.response_mode;
+        kb.amr = [{ knowledge: 'pin_6_or_more_digits' }, { possession: 'key_in_local_native_wscd' }];
+      }
+      policy.tamperKeyBinding?.(q.id, kb);
+      vpToken[q.id] = [await presentWith(c.sdjwt, c.privateJwk, claimsFrame(q.claims), kb)];
+    }
+    const result = origin === undefined ? { vp_token: vpToken, state } : { vp_token: vpToken };
+    if (params.response_mode === 'direct_post.jwt' || params.response_mode === 'dc_api.jwt') {
+      const encJwk = params.client_metadata?.jwks?.keys?.find((k: JWK) => k.use === 'enc');
+      if (!encJwk) return { error: 'invalid_request', state };
+      const key = await importJWK(encJwk, 'ECDH-ES');
+      const jwe = await new CompactEncrypt(new TextEncoder().encode(JSON.stringify(result)))
+        .setProtectedHeader({ alg: 'ECDH-ES', enc: policy.enc ?? 'A128GCM', kid: encJwk.kid })
+        .encrypt(key);
+      return { response: jwe };
+    }
+    return result;
+  }
+
   return {
     holderJwk: holder.publicKey as JWK,
     storePid(p) {
@@ -691,95 +810,14 @@ export async function createTestWallet(walletOpts: TestWalletOptions = {}): Prom
       return { transaction_data, presentation };
     },
     async respond(request, policy = {}) {
-      const params = (typeof request === 'string' ? decodeJwt(request) : request) as Record<string, any>;
-      const state = params.state;
-      const clientId = String(params.client_id ?? '');
-      const prefix = clientId.includes(':') ? clientId.slice(0, clientId.indexOf(':')) : '';
-      if (walletOpts.clientIdPrefixes && !walletOpts.clientIdPrefixes.includes(prefix)) return { error: 'invalid_client', state };
-      if (walletOpts.checkX509Hash && prefix === 'x509_hash') {
-        if (typeof request !== 'string') return { error: 'invalid_request', state };
-        const leaf = (decodeProtectedHeader(request).x5c as string[] | undefined)?.[0];
-        const hash = leaf ? createHash('sha256').update(Buffer.from(leaf, 'base64')).digest('base64url') : undefined;
-        if (clientId !== `x509_hash:${hash}`) return { error: 'invalid_client', state };
-      }
-      const pidVct = pid ? String((decodeJwt(pid.split('~')[0]) as Record<string, unknown>).vct) : PID_VCT;
-      const queries = params.dcql_query?.credentials;
-      const first = Array.isArray(queries) ? queries[0] : undefined;
-      if (!first || first.format !== 'dc+sd-jwt' || !first.meta?.vct_values?.includes(pidVct)) {
-        return { error: 'invalid_request', state };
-      }
-      if (!pid) return { error: 'access_denied', state };
-      // Match every credential query against what the wallet holds.
-      const held = new Map<string, HeldCredential>();
-      held.set(first.id, { sdjwt: pid, vct: pidVct, privateJwk: holder.privateKey as JWK, transactionDataTypes: [] });
-      for (const q of queries.slice(1)) {
-        if (q?.format !== 'dc+sd-jwt' || typeof q.id !== 'string' || held.has(q.id)) return { error: 'invalid_request', state };
-        const c =
-          others.find((o) => q.meta?.vct_values?.includes(o.vct)) ??
-          (q.meta?.vct_values?.includes(PID_VCT) ? held.get(first.id) : undefined);
-        if (!c) return { error: 'access_denied', state };
-        held.set(q.id, c);
-      }
-
-      const txData: string[] = params.transaction_data ?? [];
-      const boundTo = new Map<string, string[]>(); // query id -> transaction data it signs
-      for (const t of txData) {
-        let decoded: Record<string, any>;
-        try {
-          decoded = JSON.parse(fromBase64url(t));
-        } catch {
-          return { error: 'invalid_transaction_data', state };
-        }
-        const ids: unknown = decoded.credential_ids;
-        const targets = Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string' && held.has(i)) : [];
-        // A real wallet refuses transaction data types it does not support.
-        if (decoded.type === TX_DATA_TYPE) {
-          if (policy.approve && !policy.approve(decoded.mandate)) return { error: 'access_denied', state };
-          if (targets.length === 0) targets.push(first.id);
-        } else if (decoded.type === EMANDATE_TX_DATA_TYPE || targets.some((id) => held.get(id)!.transactionDataTypes.includes(decoded.type))) {
-          if (targets.length === 0 || !Array.isArray(ids) || targets.length !== ids.length) return { error: 'invalid_transaction_data', state };
-          for (const id of targets) {
-            const c = held.get(id)!;
-            const allowed = c.transactionDataTypes.includes(decoded.type) || (walletOpts.emandateOnPid === true && c.vct === PID_VCT && decoded.type === EMANDATE_TX_DATA_TYPE);
-            if (!allowed) return { error: 'invalid_transaction_data', state };
-          }
-          if (!ts12EmandateValid(decoded.payload)) return { error: 'invalid_transaction_data', state };
-        } else {
-          return { error: 'invalid_transaction_data', state };
-        }
-        if (policy.approveTransaction && !policy.approveTransaction(decoded)) return { error: 'access_denied', state };
-        for (const id of targets) boundTo.set(id, [...(boundTo.get(id) ?? []), t]);
-      }
-
-      const vpToken: Record<string, string[]> = {};
-      for (const q of queries) {
-        const c = held.get(q.id)!;
-        const signs = boundTo.get(q.id) ?? [];
-        const kb: Record<string, unknown> = { iat: nowSeconds(), aud: params.client_id, nonce: params.nonce };
-        if (signs.length) {
-          kb.transaction_data_hashes = signs.map((t) => sha256(t));
-          kb.transaction_data_hashes_alg = 'sha-256';
-        }
-        if (c.transactionDataTypes.length) {
-          // TS12 section 3.6: authentication code, response mode and the factors used.
-          kb.jti = crypto.randomUUID();
-          kb.response_mode = params.response_mode;
-          kb.amr = [{ knowledge: 'pin_6_or_more_digits' }, { possession: 'key_in_local_native_wscd' }];
-        }
-        policy.tamperKeyBinding?.(q.id, kb);
-        vpToken[q.id] = [await presentWith(c.sdjwt, c.privateJwk, claimsFrame(q.claims), kb)];
-      }
-      const result = { vp_token: vpToken, state };
-      if (params.response_mode === 'direct_post.jwt') {
-        const encJwk = params.client_metadata?.jwks?.keys?.find((k: JWK) => k.use === 'enc');
-        if (!encJwk) return { error: 'invalid_request', state };
-        const key = await importJWK(encJwk, 'ECDH-ES');
-        const jwe = await new CompactEncrypt(new TextEncoder().encode(JSON.stringify(result)))
-          .setProtectedHeader({ alg: 'ECDH-ES', enc: policy.enc ?? 'A128GCM', kid: encJwk.kid })
-          .encrypt(key);
-        return { response: jwe };
-      }
-      return result;
+      return answer(request, policy);
+    },
+    async respondDcApi(request, origin, policy = {}) {
+      const protocol = 'openid4vp-v1-signed';
+      const entry = request?.requests?.find((r) => r?.protocol === protocol);
+      const jws = (entry?.data as { request?: unknown } | undefined)?.request;
+      if (typeof jws !== 'string') return { protocol, data: { error: 'invalid_request' } };
+      return { protocol, data: await answer(jws, policy, origin) };
     },
   };
 }

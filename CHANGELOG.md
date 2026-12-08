@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Mandate requests over the W3C Digital Credentials API (#117). `createMandateRequest({ dcApi: { origins } })`
+  builds a signed `openid4vp-v1-signed` request with `response_mode` `dc_api.jwt` and `expected_origins`, and
+  returns `digitalRequest` for `navigator.credentials.get` or Android Credential Manager.
+  `handleDcApiMandateResponse` checks the answer and requires the key binding audience `origin:<origin>` for
+  a listed origin. Signed requests, `plenipo_mandate` and encrypted responses only; the origins come from the
+  platform's configuration (`dcApiOriginProblems` checks their form), and `dcApi.origin` picks one of them.
+  Stored sessions of such requests use format 3; other sessions are still written as format 2. Test wallet:
+  `respondDcApi`. Spec section 3.1.
+  Upgrading: nothing changes for QR code and link requests. A verifier with `acceptedRootAudiences` adds the
+  `origin:<origin>` values of the platforms whose DC API roots it accepts.
 - Sandbox: tester URLs for the hosted MCP gateway. A session opened on `/mcp/<token>/tester/<label>`
   carries that label in the audit log (sessions, a new "Testers" table on `/admin/mcp-audit`) and in the
   webhook messages, so the owner can tell who tried what; the label is a name, not a credential.

@@ -16,6 +16,7 @@ import {
   type JWK,
 } from 'jose';
 import { REPRESENTATION_QUERY_ID, representationQuery } from './legal.js';
+import { DC_API_PROTOCOL, DC_API_RESPONSE_MODE, dcApiAudience, dcApiOriginProblems, type DcApiAnswer, type DigitalCredentialRequest } from './dcapi.js';
 import { encodeMandateTransactionData } from './mandate.js';
 import type { NonceStore } from './registry.js';
 import { checkChainRevocation, TrustError } from './trust.js';
@@ -30,8 +31,19 @@ export interface MandateRequestOptions {
   mandate: Mandate;
   /** Client identifier with its prefix, e.g. `x509_san_dns:agents.example` or `redirect_uri:https://…`. */
   clientId: string;
-  /** Where the wallet posts its response. */
-  responseUri: string;
+  /** Where the wallet posts its response. Required, except with `dcApi`, whose response goes back to the caller. */
+  responseUri?: string;
+  /**
+   * Request the mandate over the W3C Digital Credentials API instead of a QR code or link (see `dcapi.ts`).
+   * `origins` are the web origins and Android app origins the request may be used from, taken from the
+   * platform's configuration, never from the caller. Needs `signer`; plenipo_mandate only; the response is
+   * always encrypted. The request then has `response_mode` `dc_api.jwt`, `expected_origins`, no `response_uri`
+   * and no `state`, and `MandateRequest.digitalRequest` is what to pass to the API.
+   *
+   * `origin`, optional, is the one the caller asks for: it must be one of `origins`, and the request then lists
+   * only it. Without it the request lists all of `origins`; the wallet still accepts only a caller among them.
+   */
+  dcApi?: { origins: string[]; origin?: string };
   /** PID claims to request. Default given_name and family_name. */
   disclose?: string[];
   /** PID types to ask for in the DCQL query (`vct_values`). Default `['urn:eudi:pid:1']`. */
@@ -114,10 +126,16 @@ export const SELF_ISSUED_AUDIENCE = 'https://self-issued.me/v2';
 export interface MandateRequestSession {
   clientId: string;
   nonce: string;
+  /**
+   * Sent to the wallet and echoed back with direct_post. A DC API request carries none: there it only
+   * identifies the session, as the key under which the response is consumed.
+   */
   state: string;
   transactionData: string;
   mandateId: string;
-  responseMode: 'direct_post' | 'direct_post.jwt';
+  responseMode: 'direct_post' | 'direct_post.jwt' | typeof DC_API_RESPONSE_MODE;
+  /** With `dc_api.jwt`: the origins the request listed; the key binding JWT must name one of them. */
+  expectedOrigins?: string[];
   decryptionKey?: CryptoKey;
   createdAt: number;
   /** When the request expires (`createdAt` + `lifetimeSeconds`). Responses after it are refused. */
@@ -156,6 +174,11 @@ export interface MandateRequest {
   expiresAt: number;
   /** `aud` of the signed request object, kept so `signMandateRequestObject` can sign it again. */
   requestAudience: string;
+  /**
+   * With `dcApi`: the argument of `navigator.credentials.get({ digital })` or of Credential Manager, holding
+   * `requestObject`. After `signMandateRequestObject`, put the returned request object in its place.
+   */
+  digitalRequest?: DigitalCredentialRequest;
   session: MandateRequestSession;
 }
 
@@ -169,6 +192,24 @@ export async function createMandateRequest(opts: MandateRequestOptions): Promise
   const createdAt = Math.floor(Date.now() / 1000);
   const expiresAt = createdAt + lifetime;
   const emandate = opts.transactionDataType === 'emandate';
+  const dcApi = opts.dcApi;
+  if (dcApi !== undefined) {
+    const problems = dcApiOriginProblems(dcApi?.origins);
+    if (problems.length) throw new Error(`invalid dcApi: ${problems.join('; ')}`);
+    // The caller may pick an origin, but only from the configured list: never one of its own.
+    if (dcApi.origin !== undefined && !dcApi.origins.includes(dcApi.origin)) {
+      throw new Error('invalid dcApi: origin is not one of the configured origins');
+    }
+    // OpenID4VP 1.0, A.2: only a signed request names the verifier; an unsigned one has no client_id.
+    if (!opts.signer) throw new Error('a Digital Credentials API request must be signed: give a signer');
+    if (emandate) throw new Error('e-mandates are not requested over the Digital Credentials API');
+    if (opts.encryptResponse === false) throw new Error('a Digital Credentials API response is always encrypted (dc_api.jwt)');
+    if (opts.responseUri !== undefined) throw new Error('a Digital Credentials API response goes back to the caller: give no responseUri');
+    // redirect_uri cannot sign a request; origin: is reserved for the wallet when a request is unsigned (A.2).
+    if (/^(redirect_uri|origin):/.test(String(opts.clientId))) throw new Error('a Digital Credentials API request needs a client identifier that can sign it');
+  } else if (typeof opts.responseUri !== 'string' || opts.responseUri.length === 0) {
+    throw new Error('responseUri is required');
+  }
   const em = opts.emandate ?? {};
   const bindTo = em.credential ?? SCA_QUERY_ID;
   if (emandate && bindTo === SCA_QUERY_ID && !em.scaVcts?.length) throw new Error('emandate.scaVcts is required to bind an e-mandate to an SCA attestation');
@@ -247,13 +288,16 @@ export async function createMandateRequest(opts: MandateRequestOptions): Promise
     encJwk = { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y, use: 'enc', alg: 'ECDH-ES', kid: randomUUID() };
   }
 
+  // With dcApi.origin the request is valid from that origin only; otherwise from any configured one.
+  const expectedOrigins = dcApi ? (dcApi.origin !== undefined ? [dcApi.origin] : [...dcApi.origins]) : undefined;
+  const responseMode: MandateRequestSession['responseMode'] = dcApi ? DC_API_RESPONSE_MODE : encrypt ? 'direct_post.jwt' : 'direct_post';
   const params: Record<string, unknown> = {
     response_type: 'vp_token',
     client_id: opts.clientId,
-    response_mode: encrypt ? 'direct_post.jwt' : 'direct_post',
-    response_uri: opts.responseUri,
+    response_mode: responseMode,
+    // Over the DC API the response goes back to the caller, and the origin takes the place of state.
+    ...(expectedOrigins ? { expected_origins: expectedOrigins } : { response_uri: opts.responseUri, state }),
     nonce,
-    state,
     dcql_query: { credentials: queries },
     transaction_data: [transactionData],
     client_metadata: {
@@ -283,13 +327,15 @@ export async function createMandateRequest(opts: MandateRequestOptions): Promise
     requestObject,
     expiresAt,
     requestAudience,
+    ...(dcApi ? { digitalRequest: { requests: [{ protocol: DC_API_PROTOCOL, data: { request: requestObject! } }] } } : {}),
     session: {
       clientId: opts.clientId,
       nonce,
       state,
       transactionData,
       mandateId: opts.mandate.id,
-      responseMode: encrypt ? 'direct_post.jwt' : 'direct_post',
+      responseMode,
+      ...(expectedOrigins ? { expectedOrigins: [...expectedOrigins] } : {}),
       decryptionKey,
       createdAt,
       expiresAt,
@@ -323,6 +369,8 @@ export async function signMandateRequestObject(
   opts: { walletNonce?: string } = {},
 ): Promise<string> {
   checkClientId(String(request.params.client_id), signer);
+  // wallet_nonce answers a POST to request_uri, which a Digital Credentials API request does not have.
+  if (opts.walletNonce !== undefined && request.digitalRequest) throw new Error('wallet_nonce does not apply to a Digital Credentials API request');
   if (opts.walletNonce !== undefined && (typeof opts.walletNonce !== 'string' || opts.walletNonce.length === 0 || opts.walletNonce.length > 512)) {
     throw new Error('wallet_nonce must be a non-empty string of at most 512 characters');
   }
@@ -435,6 +483,65 @@ export async function handleMandateResponse(
   session: MandateRequestSession,
   opts: MandateResponseOptions,
 ): Promise<MandateResponseResult> {
+  checkSessionUsable(session, opts);
+  if (session.responseMode === DC_API_RESPONSE_MODE) {
+    throw new RootError('ROOT_INVALID', 'this request was made over the Digital Credentials API: use handleDcApiMandateResponse');
+  }
+
+  let payload: Record<string, unknown> = body;
+  if (session.responseMode === 'direct_post.jwt') {
+    if (typeof body.response !== 'string' || !session.decryptionKey) {
+      throw new RootError('MALFORMED', 'an encrypted response was expected');
+    }
+    payload = await decryptResponse(body.response, session.decryptionKey);
+  }
+  if (typeof payload !== 'object' || payload === null) throw new RootError('MALFORMED', 'response is not an object');
+
+  if (payload.state !== session.state) throw new RootError('ROOT_INVALID', 'state does not match the request');
+  return finishMandateResponse(payload, session, opts, (aud) => {
+    if (aud !== session.clientId) throw new RootError('ROOT_INVALID', 'key binding audience is not this client');
+  });
+}
+
+/**
+ * Turns what the Digital Credentials API returned to the caller, `{ protocol, data }`, into a verified root
+ * (see `dcapi.ts`). The sibling of `handleMandateResponse` for sessions created with `dcApi`: the response
+ * must be `openid4vp-v1-signed` and encrypted, it carries no state, and the key binding JWT must be bound to
+ * `origin:<origin>` for one of the origins the request listed (OpenID4VP 1.0, A.4), never to the client
+ * identifier. Everything else is checked as for a direct_post response, and the session is consumed the same way.
+ */
+export async function handleDcApiMandateResponse(
+  answer: DcApiAnswer,
+  session: MandateRequestSession,
+  opts: MandateResponseOptions,
+): Promise<MandateResponseResult> {
+  checkSessionUsable(session, opts);
+  if (session.responseMode !== DC_API_RESPONSE_MODE) {
+    throw new RootError('ROOT_INVALID', 'this request was not made over the Digital Credentials API');
+  }
+  const origins = session.expectedOrigins;
+  if (!Array.isArray(origins) || origins.length === 0) throw new RootError('CONFIGURATION', 'the session has no expected origins');
+  if (typeof answer !== 'object' || answer === null || answer.protocol !== DC_API_PROTOCOL) {
+    throw new RootError('MALFORMED', `the answer must use the ${DC_API_PROTOCOL} protocol`);
+  }
+  const data = answer.data;
+  if (typeof data !== 'object' || data === null) throw new RootError('MALFORMED', 'the answer has no data');
+  if (typeof data.response !== 'string' || !session.decryptionKey) {
+    if (data.error !== undefined) throw walletError(data.error);
+    throw new RootError('MALFORMED', 'an encrypted response was expected');
+  }
+  const payload = await decryptResponse(data.response, session.decryptionKey);
+  if (typeof payload !== 'object' || payload === null) throw new RootError('MALFORMED', 'response is not an object');
+
+  return finishMandateResponse(payload, session, opts, (aud) => {
+    if (typeof aud !== 'string' || !origins.some((o) => aud === dcApiAudience(o))) {
+      throw new RootError('ROOT_INVALID', 'key binding audience is not an expected origin');
+    }
+  });
+}
+
+/** Checks that run before a response is read: replay protection is configured, the request has not expired. */
+function checkSessionUsable(session: MandateRequestSession, opts: MandateResponseOptions): void {
   if (!opts?.sessions) throw new RootError('CONFIGURATION', 'a session store is required to prevent replay');
   const sessionRetention = opts.sessions.retentionSeconds;
   if (typeof sessionRetention === 'number' && sessionRetention < (opts.maxAgeSeconds ?? 600)) {
@@ -443,30 +550,39 @@ export async function handleMandateResponse(
   if (opts.now - session.createdAt > (opts.maxAgeSeconds ?? 600) || (typeof session.expiresAt === 'number' && opts.now > session.expiresAt)) {
     throw new RootError('ROOT_INVALID', 'the request session has expired');
   }
+}
 
-  let payload: Record<string, unknown> = body;
-  if (session.responseMode === 'direct_post.jwt') {
-    if (typeof body.response !== 'string' || !session.decryptionKey) {
-      throw new RootError('MALFORMED', 'an encrypted response was expected');
-    }
-    try {
-      const { plaintext, protectedHeader } = await compactDecrypt(body.response, session.decryptionKey, {
-        keyManagementAlgorithms: ['ECDH-ES'],
-        contentEncryptionAlgorithms: ['A128GCM', 'A256GCM'],
-      });
-      if (protectedHeader.alg !== 'ECDH-ES') throw new Error('unexpected alg');
-      payload = JSON.parse(new TextDecoder().decode(plaintext));
-    } catch (e) {
-      throw new RootError('MALFORMED', 'response could not be decrypted', (e as Error).message);
-    }
+/** Decrypts a response encrypted to this request's key (ECDH-ES, AES-GCM). */
+async function decryptResponse(jwe: string, key: CryptoKey): Promise<Record<string, unknown>> {
+  try {
+    const { plaintext, protectedHeader } = await compactDecrypt(jwe, key, {
+      keyManagementAlgorithms: ['ECDH-ES'],
+      contentEncryptionAlgorithms: ['A128GCM', 'A256GCM'],
+    });
+    if (protectedHeader.alg !== 'ECDH-ES') throw new Error('unexpected alg');
+    return JSON.parse(new TextDecoder().decode(plaintext));
+  } catch (e) {
+    throw new RootError('MALFORMED', 'response could not be decrypted', (e as Error).message);
   }
-  if (typeof payload !== 'object' || payload === null) throw new RootError('MALFORMED', 'response is not an object');
+}
 
-  if (payload.state !== session.state) throw new RootError('ROOT_INVALID', 'state does not match the request');
-  if (payload.error !== undefined) {
-    const code = typeof payload.error === 'string' && WALLET_ERRORS.has(payload.error) ? payload.error : 'unknown_error';
-    throw new RootError('ROOT_INVALID', `the wallet returned ${code}`);
-  }
+function walletError(error: unknown): RootError {
+  const code = typeof error === 'string' && WALLET_ERRORS.has(error) ? error : 'unknown_error';
+  return new RootError('ROOT_INVALID', `the wallet returned ${code}`);
+}
+
+/**
+ * What both transports share once the response is known to answer this request: the wallet's error, the
+ * presentations, the root, the binding to the request (mandate, nonce, and the audience through `checkAudience`),
+ * the deferred network checks, and last the session, consumed so the response cannot be redeemed twice.
+ */
+async function finishMandateResponse(
+  payload: Record<string, unknown>,
+  session: MandateRequestSession,
+  opts: MandateResponseOptions,
+  checkAudience: (aud: unknown) => void,
+): Promise<MandateResponseResult> {
+  if (payload.error !== undefined) throw walletError(payload.error);
 
   const vp = payload.vp_token as Record<string, unknown> | undefined;
   const wanted = [PID_QUERY_ID, ...(session.extraQueries ?? [])];
@@ -498,7 +614,7 @@ export async function handleMandateResponse(
   }
   if (verified.mandate.id !== session.mandateId) throw new RootError('TX_DATA_MISMATCH', 'the response is for another mandate');
   if (verified.keyBinding.nonce !== session.nonce) throw new RootError('ROOT_INVALID', 'key binding nonce does not match the request');
-  if (verified.keyBinding.aud !== session.clientId) throw new RootError('ROOT_INVALID', 'key binding audience is not this client');
+  checkAudience(verified.keyBinding.aud);
   const revocation = opts.certificateRevocation;
   if (revocation && revocation.policy !== 'off' && verified.pidCertificateChain) {
     try {

@@ -68,8 +68,9 @@ export interface VerifyOptions {
    */
   mandateStatusTrust?: TrustConfig;
   /**
-   * Agent platforms whose wallet requests this relying party accepts, as key binding `aud` values
-   * (the OpenID4VP client_id). When absent, a root obtained by any platform is accepted.
+   * Agent platforms whose wallet requests this relying party accepts, as key binding `aud` values: the
+   * OpenID4VP client_id, and `origin:<origin>` for roots obtained over the Digital Credentials API, which
+   * are bound to the caller's origin. When absent, a root obtained by any platform is accepted.
    */
   acceptedRootAudiences?: string[];
   /** Fetches status list tokens. Default: HTTPS GET. */

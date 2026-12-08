@@ -4,6 +4,7 @@
  */
 import { MAX_CONFIRMATION_SECONDS } from '../mandate.js';
 import { exportJWK, importJWK, type CryptoKey, type JWK } from 'jose';
+import { DC_API_RESPONSE_MODE, dcApiOriginProblems } from '../dcapi.js';
 import { sha256 } from '../encoding.js';
 import { legalPrincipalProblems, REPRESENTATION_QUERY_ID } from '../legal.js';
 import type { MandateRequestSession } from '../openid4vp.js';
@@ -222,15 +223,22 @@ const KNOWN_EXTRA_QUERIES: ReadonlySet<string> = new Set([SCA_QUERY_ID, REPRESEN
 
 /** Version 2 adds `mandate` (TS12 e-mandates) and `extraQueries` (SCA and representation attestations). */
 const SESSION_FORMAT = 2;
+/**
+ * Version 3 adds Digital Credentials API sessions: response mode `dc_api.jwt` and `expectedOrigins`. Only
+ * those sessions are written as version 3, so a service that does not know them yet still reads every
+ * other session, and refuses a DC API one instead of handling it as a direct_post session.
+ */
+const DC_API_SESSION_FORMAT = 3;
 
 interface SerializedSession {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   clientId: string;
   nonce: string;
   state: string;
   transactionData: string;
   mandateId: string;
-  responseMode: 'direct_post' | 'direct_post.jwt';
+  responseMode: MandateRequestSession['responseMode'];
+  expectedOrigins?: string[];
   createdAt: number;
   decryptionKey?: JWK;
   mandate?: Mandate;
@@ -243,7 +251,7 @@ interface SerializedSession {
  */
 export async function serializeSession(session: MandateRequestSession): Promise<string> {
   const s: SerializedSession = {
-    v: SESSION_FORMAT,
+    v: session.responseMode === DC_API_RESPONSE_MODE ? DC_API_SESSION_FORMAT : SESSION_FORMAT,
     clientId: session.clientId,
     nonce: session.nonce,
     state: session.state,
@@ -252,6 +260,7 @@ export async function serializeSession(session: MandateRequestSession): Promise<
     responseMode: session.responseMode,
     createdAt: session.createdAt,
   };
+  if (session.responseMode === DC_API_RESPONSE_MODE) s.expectedOrigins = checkExpectedOrigins(session.expectedOrigins);
   if (session.decryptionKey) {
     const jwk = await exportJWK(session.decryptionKey);
     s.decryptionKey = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d };
@@ -277,6 +286,12 @@ function checkStoredMandate(m: unknown, mandateId: string): Mandate {
   return x;
 }
 
+function checkExpectedOrigins(o: unknown): string[] {
+  const problems = dcApiOriginProblems(o);
+  if (problems.length) throw new TypeError(`stored session expectedOrigins are invalid: ${problems.join('; ')}`);
+  return [...(o as string[])];
+}
+
 function checkExtraQueries(q: unknown): string[] {
   if (!Array.isArray(q) || q.length > KNOWN_EXTRA_QUERIES.size || new Set(q).size !== q.length) {
     throw new TypeError('stored session extraQueries must be a list of distinct query ids');
@@ -287,7 +302,10 @@ function checkExtraQueries(q: unknown): string[] {
   return [...q];
 }
 
-/** Reads version 2, and version 1 written before e-mandates and legal-person roots existed. */
+/**
+ * Reads version 3 (Digital Credentials API sessions), version 2, and version 1 written before e-mandates and
+ * legal-person roots existed.
+ */
 export async function deserializeSession(text: string): Promise<MandateRequestSession> {
   let s: SerializedSession;
   try {
@@ -296,10 +314,18 @@ export async function deserializeSession(text: string): Promise<MandateRequestSe
     throw new TypeError('stored session is not valid JSON');
   }
   const strings = ['clientId', 'nonce', 'state', 'transactionData', 'mandateId'] as const;
-  if (typeof s !== 'object' || s === null || (s.v !== 1 && s.v !== 2) || strings.some((k) => typeof s[k] !== 'string')) {
+  if (typeof s !== 'object' || s === null || (s.v !== 1 && s.v !== 2 && s.v !== 3) || strings.some((k) => typeof s[k] !== 'string')) {
     throw new TypeError('stored session has an unexpected shape');
   }
-  if (s.responseMode !== 'direct_post' && s.responseMode !== 'direct_post.jwt') throw new TypeError('stored session has an unknown response mode');
+  // A DC API session is version 3 and nothing else is: the response mode decides which answers it accepts.
+  if (s.v === 3) {
+    if (s.responseMode !== DC_API_RESPONSE_MODE) throw new TypeError('stored session has an unexpected shape: version 3 is for Digital Credentials API sessions');
+  } else if (s.responseMode !== 'direct_post' && s.responseMode !== 'direct_post.jwt') {
+    throw new TypeError('stored session has an unknown response mode');
+  } else if (s.expectedOrigins !== undefined) {
+    throw new TypeError('stored session has members its version does not define');
+  }
+  const expectedOrigins = s.v === 3 ? checkExpectedOrigins(s.expectedOrigins) : undefined;
   if (!Number.isSafeInteger(s.createdAt)) throw new TypeError('stored session has no creation time');
   if (s.v === 1 && (s.mandate !== undefined || s.extraQueries !== undefined)) throw new TypeError('stored session has members its version does not define');
   const mandate = s.mandate !== undefined ? checkStoredMandate(s.mandate, s.mandateId) : undefined;
@@ -310,7 +336,7 @@ export async function deserializeSession(text: string): Promise<MandateRequestSe
     if (k.kty !== 'EC' || k.crv !== 'P-256' || typeof k.d !== 'string') throw new TypeError('stored session key is not a P-256 private key');
     decryptionKey = (await importJWK(k, 'ECDH-ES', { extractable: true })) as CryptoKey;
   }
-  if (s.responseMode === 'direct_post.jwt' && !decryptionKey) throw new TypeError('stored session lacks its decryption key');
+  if (s.responseMode !== 'direct_post' && !decryptionKey) throw new TypeError('stored session lacks its decryption key');
   return {
     clientId: s.clientId,
     nonce: s.nonce,
@@ -318,6 +344,7 @@ export async function deserializeSession(text: string): Promise<MandateRequestSe
     transactionData: s.transactionData,
     mandateId: s.mandateId,
     responseMode: s.responseMode,
+    ...(expectedOrigins ? { expectedOrigins } : {}),
     createdAt: s.createdAt,
     ...(decryptionKey ? { decryptionKey } : {}),
     ...(mandate ? { mandate } : {}),
