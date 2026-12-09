@@ -429,6 +429,9 @@ function certificateHash(certificate: string): string {
  */
 function checkClientId(clientId: string, signer: MandateRequestOptions['signer']): void {
   if (typeof clientId !== 'string' || clientId.length === 0) throw new Error('clientId is required');
+  // OpenID4VP 1.0, A.2: the wallet uses origin: for unsigned DC API requests; a verifier may not claim it, or a
+  // key binding audience origin:<origin> would match its client identifier on a QR code or link request.
+  if (clientId.startsWith('origin:')) throw new Error('the origin: client identifier prefix is reserved for the wallet');
   if (!clientId.startsWith('x509_hash:')) return;
   const leaf = signer?.x5c?.[0];
   if (!leaf) throw new Error('an x509_hash client identifier needs a signer with the certificate in x5c');

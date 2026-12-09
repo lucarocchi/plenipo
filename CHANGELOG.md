@@ -9,7 +9,8 @@
   a listed origin. Signed requests, `plenipo_mandate` and encrypted responses only; the origins come from the
   platform's configuration (`dcApiOriginProblems` checks their form), and `dcApi.origin` picks one of them.
   Stored sessions of such requests use format 3; other sessions are still written as format 2. Test wallet:
-  `respondDcApi`. Spec section 3.1.
+  `respondDcApi`. Spec section 3.1. The `origin:` client identifier prefix, reserved for the wallet, is now
+  refused for every request.
   Upgrading: nothing changes for QR code and link requests. A verifier with `acceptedRootAudiences` adds the
   `origin:<origin>` values of the platforms whose DC API roots it accepts.
 - Sandbox: tester URLs for the hosted MCP gateway. A session opened on `/mcp/<token>/tester/<label>`

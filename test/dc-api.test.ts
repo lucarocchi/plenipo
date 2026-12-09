@@ -176,6 +176,12 @@ describe('refused Digital Credentials API requests and answers', () => {
     expect(await wallet.respond(req.requestObject!)).toEqual({ error: 'invalid_request' });
   });
 
+  it('refuses an origin: client identifier for a QR code or link request too', async () => {
+    // Otherwise handleMandateResponse would accept the audience origin:<origin> outside the DC API.
+    await expect(createMandateRequest(signedRequestOptions({ clientId: 'origin:https://platform.example' }))).rejects.toThrow(/reserved for the wallet/);
+    await expect(createMandateRequest({ mandate: mandate(), clientId: 'origin:https://platform.example', responseUri: 'https://platform.example/response' })).rejects.toThrow(/reserved for the wallet/);
+  });
+
   it('still requires responseUri without dcApi', async () => {
     await expect(createMandateRequest(signedRequestOptions({ responseUri: undefined }))).rejects.toThrow(/responseUri/);
   });
