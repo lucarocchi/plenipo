@@ -1009,8 +1009,10 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
     const r = requests.get(req.params.id);
     if (!r) throw new HttpError(404, 'unknown request');
     const links = requestLinks(r);
-    const qr = await QRCode.toString(links.authorization_url, { type: 'svg', margin: 1, width: 240 });
     const shown = shownState(r);
+    // Approved or expired, the request object is no longer served: no QR code or links that lead to a 410.
+    const closed = shown === 'active' || shown === 'expired';
+    const qr = closed ? '' : await QRCode.toString(links.authorization_url, { type: 'svg', margin: 1, width: 240 });
     const state =
       shown === 'pending'
         ? '<span class="badge b-warn">waiting for the wallet</span>'
@@ -1034,8 +1036,12 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
         // While the wallet is open over the Digital Credentials API the page must not reload, or the call is lost.
         head: dcApi ? `<noscript><meta http-equiv="refresh" content="2"></noscript>${dcApiScript(r.id)}` : shown === 'pending' ? '<meta http-equiv="refresh" content="2">' : '',
         body: `<div class="grid cols-2"><div class="card"><h2>Approve in your wallet ${state}</h2>
-${expiry}${dcApi ? DC_API_BUTTON : ''}<p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
-<p class="row">${links.wallet_url ? `<a class="btn primary" href="${escapeHtml(links.wallet_url)}" target="_blank">Open in the sandbox wallet</a>` : ''}<a class="btn" href="${escapeHtml(links.authorization_url)}">Open in a wallet on this device</a></p>
+${expiry}${
+          closed
+            ? `<p class="row"><a class="btn primary" href="/">My mandates</a></p>`
+            : `${dcApi ? DC_API_BUTTON : ''}<p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
+<p class="row">${links.wallet_url ? `<a class="btn primary" href="${escapeHtml(links.wallet_url)}" target="_blank">Open in the sandbox wallet</a>` : ''}<a class="btn" href="${escapeHtml(links.authorization_url)}">Open in a wallet on this device</a></p>`
+        }
 ${rpAnchorPem ? `<p class="muted" style="font-size:13px">A Plenipo build of the EUDI reference wallet trusts this platform through <a href="/rp-ca.pem">rp-ca.pem</a>.</p>` : ''}
 <label>request_uri</label><code>${escapeHtml(links.request_uri)}</code><label>client_id</label><code>${escapeHtml(clientId)}</code></div>
 <div class="card"><h2>What the agent asks for</h2>${mandateDl(r.mandate)}</div></div>`,

@@ -103,6 +103,12 @@ describe('mandate requests over the Digital Credentials API', () => {
     // The sandbox bank accepts roots from this platform's origin too, as banks with acceptedRootAudiences must.
     const balance = await client.callTool(view.mandate_id, 'get_balance', {});
     expect(balance.decision).toBe('ALLOW');
+    // The page now shows the result: no QR code or wallet links that would lead to a used request.
+    const done = await (await fetch(`${sb.urls.platform}/requests/${id}`)).text();
+    expect(done).toContain('approved');
+    expect(done).not.toContain('<svg');
+    expect(done).not.toContain('Open in the sandbox wallet');
+    expect(done).not.toContain('id="dc-api"');
     // The same answer again, and then a request object fetched over the QR code way: both too late.
     expect((await post(`/requests/${id}/dc-api/response`, answer)).status).toBe(409);
     expect((await post(`/requests/${id}/dc-api`)).status).toBe(410);
