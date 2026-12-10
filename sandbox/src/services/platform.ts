@@ -23,7 +23,10 @@ import {
   x509HashClientId,
   delegateMandate,
   generateAgentKey,
+  handleDcApiMandateResponse,
   handleMandateResponse,
+  dcApiAudience,
+  dcApiOriginProblems,
   IDEMPOTENCY_KEY_RE,
   InMemoryNonceStore,
   nowSeconds,
@@ -31,6 +34,10 @@ import {
   sha256,
   StatusListPublisher,
   type AgentKey,
+  type DcApiAnswer,
+  type DigitalCredentialRequest,
+  type MandateResponseOptions,
+  type MandateResponseResult,
   type Amount,
   type RootAuthorization,
   type Mandate,
@@ -126,7 +133,15 @@ interface RequestRecord {
   createdAt: string;
   /** When the wallet can no longer answer, in seconds since the epoch (the request object's `exp`). */
   expiresAt: number;
+  /**
+   * The same mandate asked over the Digital Credentials API, made when a page first asks for it. Its session is
+   * kept under `dc-api:<id>`; whichever of the two answers first approves the request.
+   */
+  dcApi?: Promise<DigitalCredentialRequest>;
 }
+
+/** Where the session of a request made over the Digital Credentials API is kept. */
+const dcApiSessionId = (id: string) => `dc-api:${id}`;
 
 /** A pending request past its expiry reads as expired; the stored state never changes for it. */
 function shownState(r: RequestRecord, now = nowSeconds()): RequestRecord['state'] | 'expired' {
@@ -191,6 +206,11 @@ export interface PlatformService extends RunningServer {
   statusSigner: TrustedIssuer;
   /** Trust anchor for request objects: the wallet configures it as a trusted relying party CA. */
   rpAnchorPem?: string;
+  /**
+   * Key binding audiences of roots approved over the Digital Credentials API (`origin:<origin>`): a bank that
+   * accepts roots only from this platform lists them next to `clientId`.
+   */
+  dcApiAudiences: string[];
   events: EventLog;
 }
 
@@ -278,10 +298,41 @@ function parseAmount(v: unknown): Amount | undefined {
   return { value: a.value, currency: a.currency };
 }
 
+/** Shown only where the browser offers the Digital Credentials API with signed OpenID4VP requests. */
+const DC_API_BUTTON = `<div id="dc-api" hidden><p><button class="primary" type="button">Approve with a wallet on this device</button></p>
+<p class="muted" style="font-size:13px">Through the browser's Digital Credentials API: the wallet checks that this request comes from this page.</p></div>
+<p id="dc-api-msg" class="muted" aria-live="polite"></p>`;
+
+/**
+ * Reloads the page every 2 seconds while the request is pending, except while the wallet is open; shows the
+ * Digital Credentials API button when the browser supports it, and posts the wallet's answer to the platform.
+ */
+function dcApiScript(id: string): string {
+  const base = JSON.stringify(`/requests/${encodeURIComponent(id)}`);
+  return `<script>(function(){var busy=false,base=${base};
+setInterval(function(){if(!busy)location.reload()},2000);
+document.addEventListener('DOMContentLoaded',function(){
+var box=document.getElementById('dc-api'),msg=document.getElementById('dc-api-msg');
+if(!box||typeof DigitalCredential==='undefined'||!navigator.credentials)return;
+if(typeof DigitalCredential.userAgentAllowsProtocol==='function'&&!DigitalCredential.userAgentAllowsProtocol('openid4vp-v1-signed'))return;
+var button=box.querySelector('button');box.hidden=false;
+async function post(path,body){var r=await fetch(base+path,{method:'POST',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+var j=await r.json().catch(function(){return{}});if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+button.onclick=async function(){busy=true;button.disabled=true;msg.textContent='Waiting for the wallet…';
+try{var req=await post('/dc-api');
+var c=await navigator.credentials.get({digital:req.digital,mediation:'required'});
+msg.textContent='Checking the answer…';
+await post('/dc-api/response',{protocol:c.protocol,data:c.data});location.reload()}
+catch(e){msg.textContent='Not approved ('+((e&&e.message)||e)+'). You can try again or scan the QR code.';busy=false;button.disabled=false}}})})()</script>`;
+}
+
 export async function startPlatform(opts: PlatformOptions): Promise<PlatformService> {
   const events = new EventLog('platform');
   const clientDns = new URL(opts.origin).hostname;
   const clientId = `x509_san_dns:${clientDns}`;
+  // The Digital Credentials API binds a request to the origins of the pages that may use it: here only the
+  // platform's own origin, from its configuration, never from the caller (#117). Off when it is not https.
+  const dcApiOrigins = dcApiOriginProblems([opts.origin]).length === 0 ? [opts.origin] : [];
   // Profile it-wallet-1 identifies the platform by the hash of the same certificate (set once the signer is known).
   let itClientId = '';
 
@@ -529,21 +580,40 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
         throw new HttpError(400, 'invalid_request');
       }
     }
+    await verifyAndApprove(r, r.id, (session, o) => handleMandateResponse(payload, session, o));
+  }
+
+  /** What every wallet answer is checked against, whichever way it came. */
+  function responseOptions(): MandateResponseOptions {
+    return {
+      now: nowSeconds(),
+      trustAnchors: opts.pidTrustAnchors,
+      trustedIssuers: opts.pidTrustedIssuers,
+      pidStatusTrust: opts.pidStatusTrust,
+      statusFetcher: opts.statusFetcher,
+      sessions: stores.responseSessions,
+      // TS12 e-mandate roots are experimental and opt-in; the sandbox accepts them bound to the PID.
+      emandate: { allowPidBinding: true },
+      // EU PIDs, and the simulated Italian-style PIDs of profile it-wallet-1.
+      acceptedVcts: [PID_VCT, IT_WALLET_PID_VCT],
+    };
+  }
+
+  /**
+   * Checks an answer against the session kept under `sessionId` and, when it holds, approves the request. Shared
+   * by the wallet's POST to response_uri and by the answer a page gets from the Digital Credentials API.
+   */
+  async function verifyAndApprove(
+    r: RequestRecord,
+    sessionId: string,
+    check: (session: MandateRequestSession, o: MandateResponseOptions) => Promise<MandateResponseResult>,
+  ): Promise<void> {
     try {
-      const session = await stores.requestSessions.get(r.id);
+      const session = await stores.requestSessions.get(sessionId);
       if (!session) throw new RootError('ROOT_INVALID', 'the request session has expired');
-      const { root, verified } = await handleMandateResponse(payload, session, {
-        now: nowSeconds(),
-        trustAnchors: opts.pidTrustAnchors,
-        trustedIssuers: opts.pidTrustedIssuers,
-        pidStatusTrust: opts.pidStatusTrust,
-        statusFetcher: opts.statusFetcher,
-        sessions: stores.responseSessions,
-        // TS12 e-mandate roots are experimental and opt-in; the sandbox accepts them bound to the PID.
-        emandate: { allowPidBinding: true },
-        // EU PIDs, and the simulated Italian-style PIDs of profile it-wallet-1.
-        acceptedVcts: [PID_VCT, IT_WALLET_PID_VCT],
-      });
+      const { root, verified } = await check(session, responseOptions());
+      // The other way of answering may have approved the request while this answer was being checked.
+      if (r.state === 'active') throw new RootError('REPLAY', 'the request was approved by another answer');
       r.state = 'active';
       if (r.confirms) {
         // A payment confirmation is not a mandate the agent acts under: the agent presents it with that payment.
@@ -578,6 +648,7 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
         scope: scopeLine(r.mandate),
         mandate: r.mandate,
         tx_hash: sha256(root.transaction_data),
+        ...(sessionId !== r.id ? { via: 'digital_credentials_api' } : {}),
       });
     } catch (e) {
       if (e instanceof RootError) {
@@ -596,6 +667,40 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
       }
       throw e;
     }
+  }
+
+  /**
+   * Whether a page may ask for this request over the Digital Credentials API: the library allows it for signed,
+   * encrypted requests of a `plenipo_mandate`, and the sandbox keeps the IT-Wallet profiles on their own flows.
+   */
+  function dcApiOffered(r: RequestRecord): boolean {
+    return dcApiOrigins.length > 0 && !r.emandate && !r.profile && (opts.encryptResponse ?? true);
+  }
+
+  /**
+   * The request over the Digital Credentials API for the same mandate, made once: same client, claims and expiry
+   * as the QR code request, with `expected_origins` from the configuration and a session of its own.
+   */
+  function dcApiRequest(r: RequestRecord): Promise<DigitalCredentialRequest> {
+    r.dcApi ??= (async () => {
+      const req = await createMandateRequest({
+        mandate: r.mandate,
+        clientId: r.clientId,
+        signer,
+        dcApi: { origins: dcApiOrigins },
+        lifetimeSeconds: Math.max(1, r.expiresAt - nowSeconds()),
+        disclose: r.disclosure.map((d) => d.claim),
+        claimPurposes: Object.fromEntries(r.disclosure.filter((d) => d.purpose).map((d) => [d.claim, d.purpose!])),
+      });
+      await stores.requestSessions.put(dcApiSessionId(r.id), req.session);
+      events.append('request_fetched', { request_id: r.id, via: 'digital_credentials_api' });
+      return req.digitalRequest!;
+    })();
+    // A failure is not kept: the next click tries again.
+    r.dcApi.catch(() => {
+      r.dcApi = undefined;
+    });
+    return r.dcApi;
   }
 
   async function delegate(parent: MandateRecord, agentName: string, spec: MandateSpec, ownJwk?: JWK): Promise<MandateRecord> {
@@ -874,6 +979,32 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
     const r = await createRequest(String(body.agent_name || 'Bill assistant'), p.spec(), { emandate: body.emandate === 'on' });
     redirect(res, `/requests/${r.id}`);
   });
+  // ---- Digital Credentials API: the page asks for the request, hands it to the browser, posts the answer ----
+  function dcApiRecord(req: Request): RequestRecord {
+    const r = requests.get(req.params.id);
+    if (!r) throw new HttpError(404, 'unknown request');
+    if (!dcApiOffered(r)) throw new HttpError(404, 'this request is not offered over the Digital Credentials API');
+    return r;
+  }
+  router.post('/requests/:id/dc-api', async (req, res) => {
+    const r = dcApiRecord(req);
+    if (r.state === 'active') throw new HttpError(410, 'request_already_used');
+    if (shownState(r) === 'expired') throw new HttpError(410, 'request_expired');
+    // No origin from the caller: the request lists the platform's configured origin only.
+    sendJson(res, 200, { digital: await dcApiRequest(r) });
+  });
+  router.post('/requests/:id/dc-api/response', async (req, res) => {
+    const r = dcApiRecord(req);
+    if (r.state === 'active') {
+      events.append('response_ignored', { request_id: r.id, mandate_id: r.mandate.id, reason: 'request_already_used' });
+      throw new HttpError(409, 'request_already_used');
+    }
+    if (!r.dcApi) throw new HttpError(400, 'no request was made over the Digital Credentials API');
+    const body = await readFields(req, 512 * 1024);
+    const answer = { protocol: body.protocol, data: body.data } as DcApiAnswer;
+    await verifyAndApprove(r, dcApiSessionId(r.id), (session, o) => handleDcApiMandateResponse(answer, session, o));
+    sendJson(res, 200, { state: r.state });
+  });
   router.get('/requests/:id', async (req, res) => {
     const r = requests.get(req.params.id);
     if (!r) throw new HttpError(404, 'unknown request');
@@ -892,6 +1023,7 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
         : shown === 'expired'
           ? `<p>This request expired at ${utcTime(r.expiresAt)}: the agent must ask again.</p>`
           : '';
+    const dcApi = shown === 'pending' && dcApiOffered(r);
     sendHtml(
       res,
       page({
@@ -899,9 +1031,10 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
         service: 'platform',
         subtitle: 'Mandate request',
         nav: [['My mandates', '/']],
-        head: shown === 'pending' ? '<meta http-equiv="refresh" content="2">' : '',
+        // While the wallet is open over the Digital Credentials API the page must not reload, or the call is lost.
+        head: dcApi ? `<noscript><meta http-equiv="refresh" content="2"></noscript>${dcApiScript(r.id)}` : shown === 'pending' ? '<meta http-equiv="refresh" content="2">' : '',
         body: `<div class="grid cols-2"><div class="card"><h2>Approve in your wallet ${state}</h2>
-${expiry}<p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
+${expiry}${dcApi ? DC_API_BUTTON : ''}<p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
 <p class="row">${links.wallet_url ? `<a class="btn primary" href="${escapeHtml(links.wallet_url)}" target="_blank">Open in the sandbox wallet</a>` : ''}<a class="btn" href="${escapeHtml(links.authorization_url)}">Open in a wallet on this device</a></p>
 ${rpAnchorPem ? `<p class="muted" style="font-size:13px">A Plenipo build of the EUDI reference wallet trusts this platform through <a href="/rp-ca.pem">rp-ca.pem</a>.</p>` : ''}
 <label>request_uri</label><code>${escapeHtml(links.request_uri)}</code><label>client_id</label><code>${escapeHtml(clientId)}</code></div>
@@ -962,5 +1095,5 @@ ${rpAnchorPem ? `<p class="muted" style="font-size:13px">A Plenipo build of the 
     });
   }
 
-  return { ...running, clientId, itClientId, publicUrl, statusSigner, rpAnchorPem, events };
+  return { ...running, clientId, itClientId, publicUrl, statusSigner, rpAnchorPem, dcApiAudiences: dcApiOrigins.map(dcApiAudience), events };
 }

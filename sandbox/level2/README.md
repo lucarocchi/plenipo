@@ -233,6 +233,24 @@ certificate to name the PID `iss`. The bank needs `given_name`, `family_name` an
 - Relying parties are checked by `configureReaderAuthentication`; its default revocation policy is
   `HardFail`, which a test CA without CRLs cannot satisfy.
 
+### The Digital Credentials API (Android, Chrome)
+
+Where the browser offers the Digital Credentials API with signed OpenID4VP requests (Chrome on Android, and
+Chrome on a computer, which hands the request to a phone), the request page shows **"Approve with a wallet
+on this device"** above the QR code. The page asks the platform for the request (`POST /requests/<id>/dc-api`),
+passes it to `navigator.credentials.get`, and posts the wallet's answer back
+(`POST /requests/<id>/dc-api/response`); while the wallet is open the page does not reload. Elsewhere the
+button stays hidden and the QR code works as before.
+
+- The request is made once per mandate request, for the same mandate, claims and expiry as the QR code one,
+  with a session of its own; whichever answer comes first approves the request, the other gets 409.
+- `expected_origins` lists only `PLENIPO_PLATFORM_ORIGIN`: nothing the page sends can change it, so a page on
+  another origin gets a refusal from the wallet. The platform origin must be https.
+- The root's key binding `aud` is `origin:<platform origin>` (spec 3.1), so the sandbox bank accepts that
+  value next to the platform's client identifiers.
+- Not offered for TS12 e-mandates and the IT-Wallet profiles, which keep their own flows.
+- The wallet needs nothing new: the same RP CA, PID and status checks as the QR code flow.
+
 ## C. Public host
 
 A VPS with Docker, and DNS records for `sandbox.plenipo.net` and its subdomains (`pid.`, `wallet.`,

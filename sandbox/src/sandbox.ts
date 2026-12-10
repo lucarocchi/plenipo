@@ -153,7 +153,7 @@ export async function startSandbox(options: SandboxOptions = {}): Promise<Sandbo
       pidTrustedIssuers: pidIssuers,
       pidStatusTrust: pidStatus,
       platformStatusSigners: [platform.statusSigner],
-      acceptedPlatforms: [platform.clientId, platform.itClientId],
+      acceptedPlatforms: [platform.clientId, platform.itClientId, ...platform.dcApiAudiences],
       statusFetcher,
       statusCacheSeconds,
       stores: stores.bank,
