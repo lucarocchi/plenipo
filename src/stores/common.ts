@@ -34,15 +34,16 @@ export interface ManagedRevocationRegistry extends RevocationRegistry {
 }
 
 /**
- * Keeps OpenID4VP request sessions between `createMandateRequest` and the wallet's POST, so the response
- * can land on any instance. Reading does not consume: single use is enforced by the `sessions` nonce store
+ * Keeps OpenID4VP request sessions between `createMandateRequest` and the wallet's response (its POST, or
+ * the answer a page or app receives from the Digital Credentials API), so the response can land on any instance. Reading does not consume: single use is enforced by the `sessions` nonce store
  * of `handleMandateResponse`, because an error response must not burn the session.
  */
 export interface MandateSessionStore {
   /**
    * Stores a session under a lookup id the platform chooses. With encrypted responses the `state` is
    * inside the JWE, so use an id the wallet echoes in the clear: a per-request path segment of the
-   * response_uri, for example.
+   * response_uri, for example. A Digital Credentials API response has no response_uri and no state: the
+   * page or app that made the call keeps the id and sends it back with the answer.
    */
   put(id: string, session: MandateRequestSession, ttlSeconds?: number): Promise<void>;
   /** The session, or undefined when unknown or expired. */
@@ -240,7 +241,7 @@ interface SerializedSession {
   responseMode: MandateRequestSession['responseMode'];
   expectedOrigins?: string[];
   createdAt: number;
-  /** Version 2 only, optional: written since `expiresAt` was added; sessions stored before have none. */
+  /** Versions 2 and 3, optional: written since `expiresAt` was added; sessions stored before have none. */
   expiresAt?: number;
   decryptionKey?: JWK;
   mandate?: Mandate;

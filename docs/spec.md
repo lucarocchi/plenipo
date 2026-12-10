@@ -100,8 +100,8 @@ a QR code or link, so that a web page or a native app hands the request to the w
 the operating system. The request:
 
 - is a signed request object, passed with protocol `openid4vp-v1-signed`;
-- has `response_mode` `dc_api.jwt`, encrypted to the platform as in section 3, and no `response_uri` or
-  `state`;
+- has `response_mode` `dc_api.jwt`, always encrypted to the platform with a per-request key (JWE with
+  `ECDH-ES` and `A128GCM` or `A256GCM`, as for `direct_post.jwt`), and no `response_uri` or `state`;
 - lists in `expected_origins` the origins it may be used from: web origins (`https://host`, as a browser
   serialises them) and Android app origins (`android:apk-key-hash:` followed by the unpadded base64url
   SHA-256 of the app's signing certificate). The platform takes them from its own configuration, never from
@@ -271,6 +271,8 @@ all lead to DENY.
 A verifier that accepts roots only from some platforms compares the root key binding `aud` with a list of
 accepted values. A root obtained over the Digital Credentials API (section 3.1) has `aud`
 `origin:<origin>`, so such a verifier lists those values too (for example `origin:https://platform.example`).
+Listing an origin trusts every page served from it: the `aud` is the same whether the platform's request
+was signed or not (A.4), so the verifier relies on the platform to keep that origin under its control.
 
 ### 6.1 Payment safeguards
 
