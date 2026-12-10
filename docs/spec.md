@@ -93,6 +93,30 @@ The root object is `{ "transaction_data": <string>, "presentation": <string> }`.
 - refuse a mandate whose `exp` is later than the PID `exp`;
 - apply its lifetime policy (90 days by default).
 
+### 3.1 Over the Digital Credentials API
+
+A platform MAY request the root over the W3C Digital Credentials API (OpenID4VP 1.0, Appendix A) instead of
+a QR code or link, so that a web page or a native app hands the request to the wallet through the browser or
+the operating system. The request:
+
+- is a signed request object, passed with protocol `openid4vp-v1-signed`;
+- has `response_mode` `dc_api.jwt`, always encrypted to the platform with a per-request key (JWE with
+  `ECDH-ES` and `A128GCM` or `A256GCM`, as for `direct_post.jwt`), and no `response_uri` or `state`;
+- lists in `expected_origins` the origins it may be used from: web origins (`https://host`, as a browser
+  serialises them) and Android app origins (`android:apk-key-hash:` followed by the unpadded base64url
+  SHA-256 of the app's signing certificate). The platform takes them from its own configuration, never from
+  whoever asks for the request: a caller that could choose the origin would get answers bound to it. A
+  caller may pick one of the configured origins, and the request then lists only that one; an origin
+  outside the configuration is refused before any request is made.
+
+The wallet refuses a request whose `expected_origins` does not contain the origin the platform reports, and
+binds the key binding JWT to that origin: its `aud` is `origin:<origin>`, also for signed requests (A.4).
+The platform MUST accept the response only when `aud` is `origin:<o>` for an origin `o` the request listed,
+and MUST NOT accept the client identifier as audience for such a request, nor an origin for a request made
+with a QR code or link.
+
+The root object, and everything a verifier checks, are the same as for any other root.
+
 ## 4. Delegation
 
 An agent delegates by signing a child mandate with the key named in its own mandate. The delegation is a
@@ -243,6 +267,12 @@ that failed (0 for the root):
 
 A verifier MUST deny when in doubt: an unreachable status list, a store that fails and an unknown member
 all lead to DENY.
+
+A verifier that accepts roots only from some platforms compares the root key binding `aud` with a list of
+accepted values. A root obtained over the Digital Credentials API (section 3.1) has `aud`
+`origin:<origin>`, so such a verifier lists those values too (for example `origin:https://platform.example`).
+Listing an origin trusts every page served from it: the `aud` is the same whether the platform's request
+was signed or not (A.4), so the verifier relies on the platform to keep that origin under its control.
 
 ### 6.1 Payment safeguards
 

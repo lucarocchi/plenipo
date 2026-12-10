@@ -436,7 +436,9 @@ const verify = {
   duplicates: new RedisIdempotencyStore(redis, { prefix: 'plenipo-dup', retentionSeconds: 24 * 3600 }),
   strict: true,
   certificateRevocation: { policy: 'hard-fail' },
-  acceptedRootAudiences: ['https://platform.example'],
+  // Client identifiers of the platforms whose roots this bank accepts; add `origin:<origin>` for roots
+  // they obtain over the Digital Credentials API (spec 3.1), or those roots are refused.
+  acceptedRootAudiences: ['https://platform.example', 'origin:https://platform.example'],
 };
 assertProductionConfig(verify); // refuses to start with in-memory stores, strict off, status checks skipped
 const gateway = createGateway({ routes, verify, downstream });

@@ -325,6 +325,15 @@ request. Relying parties can restrict which platforms' roots they accept
 with `acceptedRootAudiences`. See [interop.md](interop.md) for the request
 shape and the state of support in real wallets.
 
+`handleDcApiMandateResponse` is the same check for requests made over the
+Digital Credentials API (`createMandateRequest({ dcApi })`): it takes the
+answer the API returns, requires an encrypted `openid4vp-v1-signed` response,
+and accepts as key binding audience only `origin:<origin>` for an origin the
+request listed, never the client identifier. Everything after the audience is
+shared with `handleMandateResponse`, and each function refuses the other's
+sessions, so a platform that routes an answer to the wrong one gets an error,
+not a weaker check. The origins come from the platform's configuration.
+
 ## MCP guard
 
 `guardTool(handler, options)` wraps an MCP tool handler. The client sends the

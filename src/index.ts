@@ -75,6 +75,7 @@ export {
 export {
   createMandateRequest,
   handleMandateResponse,
+  handleDcApiMandateResponse,
   authorizationRequestUrl,
   x509HashClientId,
   signMandateRequestObject,
@@ -90,6 +91,14 @@ export {
   type MandateResponseOptions,
   type MandateResponseResult,
 } from './openid4vp.js';
+export {
+  DC_API_PROTOCOL,
+  DC_API_RESPONSE_MODE,
+  dcApiAudience,
+  dcApiOriginProblems,
+  type DcApiAnswer,
+  type DigitalCredentialRequest,
+} from './dcapi.js';
 export { checkPidStatus, decodeMandateTransactionData, type RootOptions } from './root.js';
 export { httpsOrigin, isStatusReference } from './status.js';
 
