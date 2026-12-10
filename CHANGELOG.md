@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (10 December 2026)
+
+Mandate requests over the W3C Digital Credentials API, status lists read from mirrors, and request sessions
+that keep their own expiry in Postgres and Redis.
+
+Upgrading: nothing changes for QR code and link requests. A verifier with `acceptedRootAudiences` adds the
+`origin:<origin>` values of the platforms whose Digital Credentials API roots it accepts. A client identifier
+with the `origin:` prefix is now refused. Request sessions are written with `expiresAt`; a service on 0.12
+reads them and ignores it, and refuses Digital Credentials API sessions (format 3).
 
 - Sandbox: the platform's request page offers "Approve with a wallet on this device" over the Digital
   Credentials API where the browser supports it (Chrome on Android, or Chrome on a computer, which hands
