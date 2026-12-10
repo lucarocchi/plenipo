@@ -1084,12 +1084,12 @@ ${rpAnchorPem ? `<p class="muted" style="font-size:13px">A Plenipo build of the 
       subtitle: 'My mandates: what my agents may do, and the switch to stop them',
       nav: [['Status list', '/status/mandates'], ['API', '/api/mandates']],
       head: autoRefresh(5),
-      body: `<div class="grid" style="grid-template-columns:2fr 1fr">
+      body: `<div class="grid cols-main">
 <div>${roots.reverse().map((m, i) => render(m, i === 0)).join('') || '<div class="card muted">No mandates yet. Create a request on the right, then approve it in the wallet.</div>'}</div>
 <div><div class="card"><h2>New mandate request</h2><form method="post" action="/requests/new">
 <label>Agent name</label><input name="agent_name" value="Bill assistant">
 <label>Template</label><select name="preset">${PRESETS.map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`).join('')}</select>
-<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="emandate" style="width:auto"> As a TS12 e-mandate (<code>urn:eudi:sca:emandate:1</code>, bound to the PID)</label>
+<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="emandate" style="width:auto"><span>As a TS12 e-mandate (<code>urn:eudi:sca:emandate:1</code>, bound to the PID)</span></label>
 <p><button class="primary">Create request</button></p></form></div>
 <div class="card" style="margin-top:16px"><h2>Recent requests</h2><ul class="plain">${pending || '<li class="muted">none</li>'}</ul></div></div></div>`,
     });
