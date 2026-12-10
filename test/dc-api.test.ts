@@ -11,6 +11,8 @@ import {
   x509HashClientId,
   type AgentKey,
   type Mandate,
+  type DcApiTransport,
+  type MandateRequestCommonOptions,
   type MandateRequestOptions,
   type MandateResponseOptions,
 } from '../src/index.js';
@@ -43,14 +45,17 @@ function mandate(): Mandate {
   });
 }
 
-function signedRequestOptions(over: Partial<MandateRequestOptions> = {}): MandateRequestOptions {
+/** Any mix of options, so the tests can also make the requests the types rule out and see them refused at run time. */
+type AnyRequestOptions = Partial<MandateRequestCommonOptions> & { responseUri?: string; dcApi?: DcApiTransport['dcApi'] };
+
+function signedRequestOptions(over: AnyRequestOptions = {}): MandateRequestOptions {
   return {
     mandate: mandate(),
     clientId: x509HashClientId(rp.x5c[0]),
     signer: { key: rp.privateKey, x5c: rp.x5c },
     ...(over.dcApi ? {} : { responseUri: 'https://platform.example/response' }),
     ...over,
-  };
+  } as MandateRequestOptions;
 }
 
 function responseOptions(over: Partial<MandateResponseOptions> = {}): MandateResponseOptions {
@@ -133,7 +138,7 @@ describe('mandate requests over the Digital Credentials API (#117)', () => {
 });
 
 describe('refused Digital Credentials API requests and answers', () => {
-  const dcApiRequest = (over: Partial<MandateRequestOptions> = {}) => createMandateRequest(signedRequestOptions({ dcApi: { origins: [ORIGIN] }, ...over }));
+  const dcApiRequest = (over: AnyRequestOptions = {}) => createMandateRequest(signedRequestOptions({ dcApi: { origins: [ORIGIN] }, ...over }));
 
   it('refuses origins that are not https origins or Android app origins, when the request is made', async () => {
     for (const origins of [

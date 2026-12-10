@@ -27,12 +27,22 @@ import { EMANDATE_TX_DATA_TYPE, PID_VCT, type Mandate, type RootAuthorization } 
 export const PID_QUERY_ID = 'pid';
 export const REQUEST_OBJECT_TYP = 'oauth-authz-req+jwt';
 
-export interface MandateRequestOptions {
-  mandate: Mandate;
-  /** Client identifier with its prefix, e.g. `x509_san_dns:agents.example` or `redirect_uri:https://…`. */
-  clientId: string;
-  /** Where the wallet posts its response. Required, except with `dcApi`, whose response goes back to the caller. */
-  responseUri?: string;
+/**
+ * Options for `createMandateRequest`: the options every request takes, and how the wallet answers, either to a
+ * `responseUri` (QR code or link) or to the caller over the Digital Credentials API (`dcApi`). The type allows
+ * exactly one of the two, so a QR code or link request without `responseUri` does not compile.
+ */
+export type MandateRequestOptions = MandateRequestCommonOptions & (ResponseUriTransport | DcApiTransport);
+
+/** A QR code or link request: the wallet posts its response to `responseUri`. */
+export interface ResponseUriTransport {
+  /** Where the wallet posts its response. */
+  responseUri: string;
+  dcApi?: undefined;
+}
+
+/** A request over the W3C Digital Credentials API: the response goes back to the caller, so no `responseUri`. */
+export interface DcApiTransport {
   /**
    * Request the mandate over the W3C Digital Credentials API instead of a QR code or link (see `dcapi.ts`).
    * `origins` are the web origins and Android app origins the request may be used from, taken from the
@@ -43,7 +53,15 @@ export interface MandateRequestOptions {
    * `origin`, optional, is the one the caller asks for: it must be one of `origins`, and the request then lists
    * only it. Without it the request lists all of `origins`; the wallet still accepts only a caller among them.
    */
-  dcApi?: { origins: string[]; origin?: string };
+  dcApi: { origins: string[]; origin?: string };
+  responseUri?: undefined;
+}
+
+/** The options of `createMandateRequest` that do not depend on how the wallet answers. */
+export interface MandateRequestCommonOptions {
+  mandate: Mandate;
+  /** Client identifier with its prefix, e.g. `x509_san_dns:agents.example` or `redirect_uri:https://…`. */
+  clientId: string;
   /** PID claims to request. Default given_name and family_name. */
   disclose?: string[];
   /** PID types to ask for in the DCQL query (`vct_values`). Default `['urn:eudi:pid:1']`. */

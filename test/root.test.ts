@@ -19,7 +19,7 @@ import {
   type Mandate,
   type MandateChain,
   type MandateRequest,
-  type MandateRequestOptions,
+  type MandateRequestCommonOptions,
   type MandateResponseOptions,
   type RootAuthorization,
   type StatusFetcher,
@@ -153,11 +153,11 @@ function verifyOptions(over: Partial<VerifyOptions> = {}): VerifyOptions {
   };
 }
 
-function request(m: Mandate, over: Partial<MandateRequestOptions> = {}): Promise<MandateRequest> {
+function request(m: Mandate, over: Partial<MandateRequestCommonOptions> = {}): Promise<MandateRequest> {
   return createMandateRequest({ mandate: m, clientId: CLIENT_ID, responseUri: RESPONSE_URI, ...over });
 }
 
-const emandateRequest = (m: Mandate, over: Partial<MandateRequestOptions> = {}) =>
+const emandateRequest = (m: Mandate, over: Partial<MandateRequestCommonOptions> = {}) =>
   request(m, { transactionDataType: 'emandate', emandate: { scaVcts: [TEST_SCA_VCT] }, ...over });
 
 /** Replaces the transaction data of a request, as a malicious or buggy platform would. */
