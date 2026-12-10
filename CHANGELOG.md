@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `MandateRequestOptions` is now a union: `responseUri` for a QR code or link request, or `dcApi` for the
+  Digital Credentials API, never both. A QR code or link request without `responseUri` fails to compile again,
+  as before 0.13.0; the run-time checks are unchanged. The options common to both are
+  `MandateRequestCommonOptions`, and the two ways of answering `ResponseUriTransport` and `DcApiTransport`.
+  Upgrading: code that extended the `MandateRequestOptions` interface extends `MandateRequestCommonOptions`.
+  Suggested in the review of #120.
 - Sandbox: the platform's request page offers "Approve with a wallet on this device" over the Digital
   Credentials API where the browser supports it (Chrome on Android, or Chrome on a computer, which hands
   the request to a phone), next to the QR code. The request lists only the configured platform origin in
