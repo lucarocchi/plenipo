@@ -9,11 +9,15 @@
   a listed origin. Signed requests, `plenipo_mandate` and encrypted responses only; the origins come from the
   platform's configuration (`dcApiOriginProblems` checks their form), and `dcApi.origin` picks one of them.
   Stored sessions of such requests use format 3, with `expiresAt` as in format 2; other sessions are still
-  written as format 2. Test wallet:
-  `respondDcApi`. Spec section 3.1. The `origin:` client identifier prefix, reserved for the wallet, is now
-  refused for every request.
+  written as format 2. Test wallet: `respondDcApi`. Spec section 3.1. The `origin:` client identifier
+  prefix, reserved for the wallet, is now refused for every request.
   Upgrading: nothing changes for QR code and link requests. A verifier with `acceptedRootAudiences` adds the
   `origin:<origin>` values of the platforms whose DC API roots it accepts.
+- Status lists can be read from mirrors: `mirroredStatusFetcher` tries the original URI and the mirrors the
+  relying party configures, in order, and returns the first answer that can be the list published at the
+  original URI. The token is still verified as before (signature, `sub` equal to the original URI, `iat`,
+  `exp`), so a mirror can make a list unavailable or stale, never valid; when every source fails the call is
+  denied as before. At most four sources per list. Documented in `docs/integration.md`. Part of #122.
 - Stores: request sessions kept in Postgres or Redis now keep `expiresAt`. `serializeSession` dropped it,
   so after a store round trip only `maxAgeSeconds` (default 600) applied and a shorter `lifetimeSeconds`,
   such as the one of a payment confirmation request, was not enforced. The session format stays version 2
