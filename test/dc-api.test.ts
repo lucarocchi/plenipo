@@ -241,6 +241,10 @@ describe('refused Digital Credentials API requests and answers', () => {
     const req = await dcApiRequest({ lifetimeSeconds: 60 });
     const answer = await wallet.respondDcApi(req.digitalRequest!, ORIGIN);
     await expect(handleDcApiMandateResponse(answer, req.session, responseOptions({ now: req.expiresAt + 1 }))).rejects.toThrow(/expired/);
+    // The lifetime survives the session store (#121): format 3 keeps expiresAt like format 2.
+    const back = await deserializeSession(await serializeSession(req.session));
+    expect(back.expiresAt).toBe(req.expiresAt);
+    await expect(handleDcApiMandateResponse(answer, back, responseOptions({ now: req.expiresAt + 1 }))).rejects.toThrow(/expired/);
   });
 
   it('stores a DC API session as version 3 and reads it back; QR sessions stay version 2', async () => {
