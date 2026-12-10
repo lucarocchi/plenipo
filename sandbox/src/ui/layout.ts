@@ -26,6 +26,8 @@ header.top nav{margin-left:auto;display:flex;gap:14px;font-size:13px}
 main{max-width:1100px;margin:0 auto;padding:24px}
 .grid{display:grid;gap:16px}
 .cols-2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.cols-main{grid-template-columns:2fr 1fr}
+@media (max-width:760px){.cols-main{grid-template-columns:1fr}}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
 .card h2{font-size:15px;margin:0 0 10px;font-weight:650}
 .card h3{font-size:13px;margin:14px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:600}

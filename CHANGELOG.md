@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Sandbox: the platform's request page offers "Approve with a wallet on this device" over the Digital
+  Credentials API where the browser supports it (Chrome on Android, or Chrome on a computer, which hands
+  the request to a phone), next to the QR code. The request lists only the configured platform origin in
+  `expected_origins`, has a session of its own and approves the same mandate; the sandbox bank accepts the
+  `origin:<platform origin>` audience of such roots. Not offered for e-mandates and the IT-Wallet profiles.
+  The request page no longer shows the QR code and wallet links once a request is approved or expired.
+  Documented in `sandbox/level2/README.md`. Follow-up to #117.
+
 ## 0.13.0 (10 December 2026)
 
 Mandate requests over the W3C Digital Credentials API, status lists read from mirrors, and request sessions
