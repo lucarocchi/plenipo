@@ -315,15 +315,17 @@ document.addEventListener('DOMContentLoaded',function(){
 var box=document.getElementById('dc-api'),msg=document.getElementById('dc-api-msg');
 if(!box||typeof DigitalCredential==='undefined'||!navigator.credentials)return;
 if(typeof DigitalCredential.userAgentAllowsProtocol==='function'&&!DigitalCredential.userAgentAllowsProtocol('openid4vp-v1-signed'))return;
-var button=box.querySelector('button');box.hidden=false;
+var button=box.querySelector('button'),others=document.getElementById('other-ways');box.hidden=false;
+// While the wallet is open, only the progress shows: the button and the other ways come back if it fails.
+function show(on){button.style.display=on?'':'none';if(others)others.style.display=on?'':'none'}
 async function post(path,body){var r=await fetch(base+path,{method:'POST',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
 var j=await r.json().catch(function(){return{}});if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
-button.onclick=async function(){busy=true;button.disabled=true;msg.textContent='Waiting for the wallet…';
+button.onclick=async function(){busy=true;show(false);msg.textContent='Waiting for the wallet…';
 try{var req=await post('/dc-api');
 var c=await navigator.credentials.get({digital:req.digital,mediation:'required'});
 msg.textContent='Checking the answer…';
-await post('/dc-api/response',{protocol:c.protocol,data:c.data});location.reload()}
-catch(e){msg.textContent='Not approved ('+((e&&e.message)||e)+'). You can try again or scan the QR code.';busy=false;button.disabled=false}}})})()</script>`;
+await post('/dc-api/response',{protocol:c.protocol,data:c.data});msg.textContent='Approved.';location.reload()}
+catch(e){msg.textContent='Not approved ('+((e&&e.message)||e)+'). You can try again or scan the QR code.';busy=false;show(true)}}})})()</script>`;
 }
 
 export async function startPlatform(opts: PlatformOptions): Promise<PlatformService> {
@@ -1039,8 +1041,8 @@ export async function startPlatform(opts: PlatformOptions): Promise<PlatformServ
 ${expiry}${
           closed
             ? `<p class="row"><a class="btn primary" href="/">My mandates</a></p>`
-            : `${dcApi ? DC_API_BUTTON : ''}<p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
-<p class="row">${links.wallet_url ? `<a class="btn primary" href="${escapeHtml(links.wallet_url)}" target="_blank">Open in the sandbox wallet</a>` : ''}<a class="btn" href="${escapeHtml(links.authorization_url)}">Open in a wallet on this device</a></p>`
+            : `${dcApi ? DC_API_BUTTON : ''}<div id="other-ways"><p>Scan with an EUDI wallet, or open the sandbox wallet.</p><div style="background:#fff;display:inline-block;padding:8px;border-radius:8px">${qr}</div>
+<p class="row">${links.wallet_url ? `<a class="btn primary" href="${escapeHtml(links.wallet_url)}" target="_blank">Open in the sandbox wallet</a>` : ''}<a class="btn" href="${escapeHtml(links.authorization_url)}">Open in a wallet on this device</a></p></div>`
         }
 ${rpAnchorPem ? `<p class="muted" style="font-size:13px">A Plenipo build of the EUDI reference wallet trusts this platform through <a href="/rp-ca.pem">rp-ca.pem</a>.</p>` : ''}
 <label>request_uri</label><code>${escapeHtml(links.request_uri)}</code><label>client_id</label><code>${escapeHtml(clientId)}</code></div>
