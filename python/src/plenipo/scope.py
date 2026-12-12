@@ -103,7 +103,7 @@ def attenuation_violations(parent: dict, child: dict) -> list[str]:
 
 def _utf16_len(s: str) -> int:
     """String length as JavaScript counts it, so the limits match the TypeScript library."""
-    return len(s.encode("utf-16-le")) // 2
+    return len(s.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _is_int(x: Any) -> bool:

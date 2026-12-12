@@ -139,3 +139,11 @@ def test_private_key_in_child_is_refused():
     child["agent"]["jwk"] = {**child["agent"]["jwk"], "d": "secret"}
     with pytest.raises(ValueError, match="private key"):
         delegate(a, chain, child)
+
+
+def test_child_with_a_lone_surrogate_is_refused_before_signing():
+    a, b = AgentKey.generate(), AgentKey.generate()
+    chain = root_chain(a.public_jwk)
+    child = {**child_of(chain.leaf, b.public_jwk), "purpose": "Pay \ud83d"}
+    with pytest.raises(ValueError):
+        delegate(a, chain, child, now=NOW)

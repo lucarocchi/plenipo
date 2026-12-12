@@ -53,3 +53,20 @@ def test_canonicalize(value, expected):
 def test_canonicalize_refuses(value):
     with pytest.raises((TypeError, ValueError)):
         canonicalize(value)
+
+
+LONE = "\ud83d"  # a high surrogate without its low half: not a character, so it has no UTF-8 encoding
+
+
+@pytest.mark.parametrize("value", ["a" + LONE, {"purpose": "a" + LONE}, {"a" + LONE: 1}, ["\ude00"]],
+                         ids=["string", "value", "key", "low"])
+def test_canonicalize_refuses_a_lone_surrogate(value):
+    """JSON.stringify would escape it as \\udXXX; the canonicalize package under the TypeScript library refuses
+    it, and so does this one, so a broken string never gets a hash (test_interop checks the TypeScript side)."""
+    with pytest.raises(ValueError, match="lone surrogate"):
+        canonicalize(value)
+
+
+def test_a_surrogate_pair_is_one_character():
+    pair = "\ud83d\ude00".encode("utf-16", "surrogatepass").decode("utf-16")
+    assert pair == "\U0001f600" and canonicalize(pair) == '"\U0001f600"'

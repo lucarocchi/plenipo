@@ -93,6 +93,16 @@ def test_same_rules_and_hashes_as_typescript():
     assert sum(1 for e in ts["validate"] if not e) == 4  # the corpus has good mandates as well as bad ones
 
 
+def test_lone_surrogate_as_typescript():
+    """A purpose with a lone surrogate: both validators count it as one UTF-16 unit, both refuse to hash it."""
+    m = {**GOOD, "purpose": "Pay \ud83d"}
+    ts = node("crosscheck", {"mandates": [m], "pairs": [], "chains": []})
+    assert validate_mandate(m) == ts["validate"][0] == []
+    assert ts["mandateHash"] == [None]
+    with pytest.raises(ValueError, match="lone surrogate"):
+        mandate_hash(m)
+
+
 @pytest.fixture(scope="module")
 def approved():
     """A root approved by the TypeScript test wallet, for an agent key held in Python."""

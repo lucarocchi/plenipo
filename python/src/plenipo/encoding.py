@@ -63,6 +63,11 @@ def _shortest(x: float) -> tuple[str, int]:
 
 
 def _string(s: str) -> str:
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        # As the canonicalize package under the TypeScript library: a lone surrogate is not a character.
+        raise ValueError("lone surrogate is not allowed") from None
     return json.dumps(s, ensure_ascii=False)
 
 
@@ -84,7 +89,7 @@ def canonicalize(value: Any) -> str:
         for k in value:
             if not isinstance(k, str):
                 raise TypeError("object keys must be strings")
-        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
+        keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))
         return "{" + ",".join(_string(k) + ":" + canonicalize(value[k]) for k in keys) + "}"
     raise TypeError(f"cannot canonicalize {type(value).__name__}")
 
