@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from plenipo import (AgentKey, Chain, attenuation_violations, b64url, create_mandate, delegate, mandate_hash,
-                     sign_jwt, validate_mandate)
+from plenipo import (Agent, AgentKey, Chain, args_hash, attenuation_violations, b64url, create_mandate, delegate,
+                     invoke, mandate_hash, new_idempotency_key, sign_jwt, validate_mandate)
 from es256 import FakeKms, KmsSigner
 
 TS = Path(os.environ.get("PLENIPO_TS", Path(__file__).resolve().parents[2]))
@@ -81,15 +81,19 @@ PAIRS = [
     (MANDATES[2], GOOD),
 ]
 
+ARGS = [None, {}, [], {"payee": "acquaviva.example", "amount_cents": 1234, "note": "€ \U0001f600 \n"},
+        {"b": [1.5, 1e21, -0.0, True, None], "a": {"z": 1, "é": 2, "\U0001f600": 3}}, "text", 0]
+
 
 def test_same_rules_and_hashes_as_typescript():
     chains = [{"root": {"transaction_data": "td", "presentation": "p"}, "delegations": []},
               {"root": {"transaction_data": "td", "presentation": "p", "mandate": GOOD, "presentations": ["a", "b"]}, "delegations": ["x.y.z"]}]
-    ts = node("crosscheck", {"mandates": MANDATES, "pairs": PAIRS, "chains": chains})
+    ts = node("crosscheck", {"mandates": MANDATES, "pairs": PAIRS, "chains": chains, "args": ARGS})
     assert [validate_mandate(m) for m in MANDATES] == ts["validate"]
     assert [mandate_hash(m) for m in MANDATES] == ts["mandateHash"]
     assert [attenuation_violations(p, c) for p, c in PAIRS] == ts["attenuation"]
     assert [Chain.from_json(c).hash() for c in chains] == ts["chainHash"]
+    assert [args_hash(a) for a in ARGS] == ts["argsHash"]
     assert sum(1 for e in ts["validate"] if not e) == 4  # the corpus has good mandates as well as bad ones
 
 
@@ -166,3 +170,129 @@ def test_verifier_checks_what_python_signed(approved):
                        "parent_hash": mandate_hash(parent), "iat": NOW})
     d = act(trusted, chain.extend(forged), sub_key, **READ)
     assert (d["decision"], d.get("code")) == ("DENY", "DELEGATION_SIGNATURE_INVALID")
+
+
+# Invocations signed here, verified by the TypeScript library: over the HTTP binding, the MCP binding, with
+# idempotency keys and with a wallet confirmation.
+
+PAYEE = "acquaviva.example"
+
+
+def eur(cents):
+    return {"value": cents, "currency": "EUR"}
+
+
+def bill(cents, ref="water"):
+    return {"payee": PAYEE, "amount_cents": cents, "reference": ref}
+
+
+def pay(agent, cents, *, idem=None, args=None, aud=AUD, **kw):
+    a = bill(cents) if args is None else args
+    return agent.invoke(aud=aud, action="payments.transfer", counterparty=PAYEE, amount=eur(cents), args=a,
+                        idempotency_key=idem, **kw)
+
+
+def verify(trusted, *calls, idempotency=False):
+    return node("verify", {"trusted": trusted, "aud": AUD, "idempotency": idempotency, "calls": list(calls)})
+
+
+def http(inv, expected=None):
+    return {"headers": inv.http_headers(), **({"expected": expected} if expected else {})}
+
+
+@pytest.mark.parametrize("kms", [False, True], ids=["memory", "kms"])
+def test_invocations_signed_in_python_over_http(approved, kms):
+    key, chain, trusted = approved
+    if kms:
+        signer = KmsSigner(FakeKms())
+        out = node("root", {"agentJwk": signer.public_jwk, "mandate": {
+            "actions": ["payments.transfer", "accounts.read"], "counterparties": [PAYEE],
+            "limits": {"currency": "EUR", "per_operation": 15000, "total": 30000}, "ttlSeconds": 3600}})
+        key, chain, trusted = signer, Chain.from_json(out["chain"]), out["trusted"]
+    agent = Agent(key, chain)
+    read = agent.invoke(aud=AUD, action="accounts.read", args={})
+    no_money = {"action": "accounts.read", "counterparty": None, "amount": None, "args": {}}
+    assert verify(trusted,
+                  http(read, no_money),
+                  http(read, no_money),
+                  http(pay(agent, 1234), {"action": "payments.transfer", "counterparty": PAYEE, "amount": eur(1234), "args": bill(1234)}),
+                  http(pay(agent, 18000)),
+                  http(agent.invoke(aud=AUD, action="payments.transfer", counterparty="evil.example", amount=eur(100))),
+                  http(pay(agent, 100, aud="https://other-bank.example")),
+                  http(pay(agent, 100), {"args": bill(100, "a different reference")}),
+                  ) == [
+        {"decision": "ALLOW"},
+        {"decision": "DENY", "code": "REPLAY"},
+        {"decision": "ALLOW"},
+        {"decision": "DENY", "code": "LIMIT_PER_OPERATION", "at": 0},
+        {"decision": "DENY", "code": "COUNTERPARTY_NOT_PERMITTED", "at": 0},
+        {"decision": "DENY", "code": "AUDIENCE_MISMATCH"},
+        {"decision": "DENY", "code": "INVOCATION_MISMATCH"},
+    ]
+
+
+def test_idempotency_keys(approved):
+    """The same key on every retry of one payment: a retry after it ran is not run again; the key cannot be
+    reused for another payment."""
+    key, chain, trusted = approved
+    agent = Agent(key, chain)
+    idem = new_idempotency_key()
+    assert verify(trusted,
+                  http(pay(agent, 500, idem=idem)),
+                  http(pay(agent, 500, idem=idem)),
+                  http(pay(agent, 700, idem=idem, args=bill(700))),
+                  http(pay(agent, 500, idem=new_idempotency_key())),
+                  idempotency=True) == [
+        {"decision": "ALLOW"},
+        {"decision": "DENY", "code": "ALREADY_EXECUTED"},
+        {"decision": "DENY", "code": "IDEMPOTENCY_CONFLICT"},
+        {"decision": "ALLOW"},
+    ]
+
+
+def test_sub_agent_invokes_through_python_delegation(approved):
+    key, chain, trusted = approved
+    sub_key = AgentKey.generate()
+    sub = Agent(sub_key, Agent(key, chain).delegate(child_of(chain.leaf, sub_key.public_jwk)))
+    assert verify(trusted,
+                  http(sub.invoke(aud=AUD, action="accounts.read", counterparty=PAYEE, amount=eur(0))),
+                  http(pay(sub, 100))) == [
+        {"decision": "ALLOW"},
+        {"decision": "DENY", "code": "ACTION_NOT_PERMITTED", "at": 1},
+    ]
+
+
+def test_wallet_confirmation_above_the_threshold():
+    key = AgentKey.generate()
+    out = node("root", {"agentJwk": key.public_jwk, "mandate": {
+        "actions": ["payments.transfer"], "counterparties": [PAYEE],
+        "limits": {"currency": "EUR", "per_operation": 15000, "confirm_above": 5000}, "ttlSeconds": 3600},
+        "confirm": {"action": "payments.transfer", "counterparty": PAYEE, "amount": eur(8000)}})
+    agent, trusted = Agent(key, Chain.from_json(out["chain"])), out["trusted"]
+    assert verify(trusted,
+                  http(pay(agent, 8000)),
+                  http(pay(agent, 8000, confirmation=out["confirmation"])),
+                  http(pay(agent, 4000))) == [
+        {"decision": "DENY", "code": "CONFIRMATION_REQUIRED"},
+        {"decision": "ALLOW"},
+        {"decision": "ALLOW"},
+    ]
+
+
+def test_mcp_binding_with_guard_tool(approved):
+    """A tool wrapped with guardTool, called with the _meta built here: it runs once per payment, a retry
+    gets the stored result, and a call outside the mandate never reaches the tool."""
+    key, chain, trusted = approved
+    agent = Agent(key, chain)
+    idem = new_idempotency_key()
+    calls = [(bill(1234), pay(agent, 1234, aud="bank-mcp", idem=idem)),
+             (bill(1234), pay(agent, 1234, aud="bank-mcp", idem=idem)),
+             (bill(18000), pay(agent, 18000, aud="bank-mcp", idem=new_idempotency_key())),
+             (bill(999), pay(agent, 100, aud="bank-mcp", args=bill(999), idem=new_idempotency_key()))]
+    r = node("mcp", {"trusted": trusted, "aud": "bank-mcp", "tool": {"action": "payments.transfer", "money": True},
+                     "calls": [{"args": a, "meta": inv.mcp_meta()} for a, inv in calls]})
+    first, retry, over, mismatch = r["results"]
+    assert r["executed"] == 1
+    assert first["content"][0]["text"] == retry["content"][0]["text"] == "done 1" and retry["_meta"]["plenipo/replay"]
+    assert over["structuredContent"]["plenipo"]["code"] == "LIMIT_PER_OPERATION"
+    assert mismatch["structuredContent"]["plenipo"]["code"] == "INVOCATION_MISMATCH"

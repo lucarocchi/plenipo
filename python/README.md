@@ -1,11 +1,11 @@
 # Plenipo for Python agents
 
 The agent side of [Plenipo](https://github.com/plenipo-net/plenipo/blob/main/docs/spec.md) in Python: hold the agent key and the mandate chain the
-person approved, and delegate a narrower mandate to another agent. Verification stays on the bank side,
-in the TypeScript library of this repository.
+person approved, sign what the agent is about to do, send it over HTTP or MCP, and delegate a narrower
+mandate to another agent. Verification stays on the bank side, in the TypeScript library of this repository.
 
-Status: work in progress for [#40](https://github.com/plenipo-net/plenipo/issues/40). This part covers
-encoding, keys and the chain; signed invocations and the HTTP and MCP bindings follow.
+Status: pre-release, [#40](https://github.com/plenipo-net/plenipo/issues/40). The library does no network
+I/O: it signs and encodes, and the agent sends the request with the HTTP or MCP client it already uses.
 
 Python 3.11 or later. One dependency, `cryptography`.
 
@@ -72,6 +72,50 @@ mandate, a child mandate that is not well formed, a parent with no hop left, a s
 that widens the parent (section 4 of the spec). Delegations are compact JWS; the Delegate SD-JWT format of
 `docs/delegation.md` is not supported yet.
 
+## Invocations
+
+Before each call the agent signs an invocation: what it is about to do, for which relying party, under
+which chain (section 5 of the spec). `Agent` holds the key and the chain together.
+
+```python
+from plenipo import Agent, AgentKey, Chain, new_idempotency_key
+
+agent = Agent(key, Chain.from_json(chain_json))   # refuses a chain whose leaf names another key
+
+payment = {"payee": "acquaviva.example", "amount_cents": 1234, "reference": "water bill"}
+idem = new_idempotency_key()                       # keep it: the same key for every retry of this payment
+inv = agent.invoke(
+    aud="https://bank.example/psd2",               # the relying party
+    action="payments.transfer",
+    counterparty="acquaviva.example",
+    amount={"value": 1234, "currency": "EUR"},     # minor units
+    args=payment,                                  # bound through args_hash: the call must carry these arguments
+    idempotency_key=idem,
+)
+
+# HTTP binding (section 7): two headers next to the request
+requests.post("https://bank.example/psd2/v1/payments", json=payment, headers=inv.http_headers())
+
+# MCP binding (section 8): the same in the _meta of the tools/call request
+request = {"method": "tools/call", "params": {"name": "pay", "arguments": payment, "_meta": inv.mcp_meta()}}
+```
+
+A retry after a timeout signs a new invocation with the same `idem` and the same arguments: a service that
+keeps idempotency keys answers with the result of the attempt that ran, never runs it twice, and refuses the
+key for different arguments. Above `limits.confirm_above` the person confirms the payment in the wallet; pass
+that confirmation as `invoke(..., confirmation=...)` and it travels in `Plenipo-Confirmation` or `_meta`.
+
+`agent.delegate(child)` is `delegate(agent.key, agent.chain, child)`. The functions `invoke` and `delegate`
+are there too, for agents that keep the key and the chain apart.
+
+## Example
+
+`examples/sandbox_agent.py` runs against the [sandbox](https://github.com/plenipo-net/plenipo/blob/main/docs/sandbox.md):
+it asks the platform for a mandate, you approve it in the sandbox wallet, then the agent reads the balance,
+pays a bill and is refused a payment above the limit. It talks to the public sandbox unless
+`PLENIPO_PLATFORM`, `PLENIPO_BANK` and `PLENIPO_BANK_AUD` point at a local one. It keeps the agent key in
+`.sandbox-agent*.json` next to the script: a test key, still a private key, kept out of git.
+
 ## Tests
 
 ```bash
@@ -82,5 +126,6 @@ uv run --group dev pytest                # or: pip install -e . pytest && pytest
 `tests/test_vectors.py` checks `chain_hash`, `parent_hash` and canonical JSON against
 `test-vectors/plenipo-0.2.json`. `tests/test_interop.py` needs the TypeScript library built at the
 repository root (`npm ci && npm run build`) and Node 22: it compares mandate validation, attenuation and
-hashes with the TypeScript implementation, and has the TypeScript verifier accept delegations signed in
-Python. It is skipped when the build is missing. CI runs both in the conformance job.
+hashes with the TypeScript implementation, and has the TypeScript verifier decide on invocations and
+delegations signed in Python: over the HTTP headers, through `guardTool` over MCP, with idempotency keys and
+with a wallet confirmation. It is skipped when the build is missing. CI runs both in the conformance job.
