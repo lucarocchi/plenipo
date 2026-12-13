@@ -41,10 +41,17 @@ def test_payload_in_the_order_of_create_invocation(make):
 
 def test_optional_members_are_left_out():
     key = AgentKey.generate()
-    inv = invoke(key, chain_for(key.public_jwk), aud=AUD, action="accounts.read", counterparty="")
+    inv = invoke(key, chain_for(key.public_jwk), aud=AUD, action="accounts.read")
     _, payload = decode_jwt(inv.token)
     assert set(payload) == {"mandate", "action", "aud", "nonce", "iat", "chain_hash"}
     assert len(payload["nonce"]) == 36  # a random UUID when the relying party issued none
+
+
+@pytest.mark.parametrize("counterparty", ["", 7])
+def test_empty_or_non_string_counterparty_is_refused(counterparty):
+    key = AgentKey.generate()
+    with pytest.raises(ValueError, match="non-empty string"):
+        invoke(key, chain_for(key.public_jwk), aud=AUD, action="payments.create", counterparty=counterparty)
 
 
 def test_args_hash():
@@ -93,8 +100,9 @@ def test_mcp_meta():
     chain = chain_for(key.public_jwk)
     inv = invoke(key, chain, aud="bank-mcp", action="accounts.read")
     assert inv.mcp_meta() == {META_KEY: {"chain": chain.to_json(), "invocation": inv.token}}
-    c = {"transaction_data": "td", "presentation": "p"}
-    assert invoke(key, chain, aud="bank-mcp", action="accounts.read", confirmation=c).mcp_meta()[META_KEY]["confirmation"] == c
+    c = {"transaction_data": "td", "presentation": "p", "other": "dropped"}
+    meta = invoke(key, chain, aud="bank-mcp", action="accounts.read", confirmation=c).mcp_meta()[META_KEY]
+    assert meta["confirmation"] == {"transaction_data": "td", "presentation": "p"}  # as in the HTTP binding
 
 
 def test_agent():

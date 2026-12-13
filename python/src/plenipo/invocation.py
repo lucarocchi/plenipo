@@ -46,16 +46,20 @@ class Invocation:
         """The HTTP binding (section 7): Plenipo-Chain, Plenipo-Invocation and, when present, Plenipo-Confirmation."""
         headers = {"Plenipo-Chain": b64url(_compact(self.chain.to_json())), "Plenipo-Invocation": self.token}
         if self.confirmation is not None:
-            c = {"transaction_data": self.confirmation["transaction_data"], "presentation": self.confirmation["presentation"]}
-            headers["Plenipo-Confirmation"] = b64url(_compact(c))
+            headers["Plenipo-Confirmation"] = b64url(_compact(_confirmation(self.confirmation)))
         return headers
 
     def mcp_meta(self) -> dict:
         """The MCP binding (section 8): merge it into the `_meta` of the tools/call request."""
         meta: dict = {"chain": self.chain.to_json(), "invocation": self.token}
         if self.confirmation is not None:
-            meta["confirmation"] = self.confirmation
+            meta["confirmation"] = _confirmation(self.confirmation)
         return {META_KEY: meta}
+
+
+def _confirmation(c: dict) -> dict:
+    # The two members the verifier reads, and nothing else, so that both bindings carry the same object.
+    return {"transaction_data": c["transaction_data"], "presentation": c["presentation"]}
 
 
 def invoke(
@@ -87,8 +91,10 @@ def invoke(
             raise ValueError("idempotency_key must be 16 to 128 base64url characters")
         if args is None:
             raise ValueError("idempotency_key requires args, so that the key covers the operation")
+    if counterparty is not None and (not isinstance(counterparty, str) or not counterparty):
+        raise ValueError("counterparty must be a non-empty string, or None when the action has none")
     payload: dict = {"mandate": leaf["id"], "action": action}
-    if counterparty:
+    if counterparty is not None:
         payload["counterparty"] = counterparty
     if amount is not None:
         payload["amount"] = amount
