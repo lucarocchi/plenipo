@@ -11,6 +11,10 @@
   longer accepted; set `maxCopyAgeSeconds: 'ttl'` or a number to keep accepting it.
 - Verifier service: `statusMirrors` in the configuration file reads status lists from mirrors, with the
   same order and copy age settings; checked at start-up.
+- Python package for agents (#40), second part: `invoke` and `Agent` sign invocations under the leaf mandate,
+  with `args_hash`, idempotency keys (`new_idempotency_key`) and a wallet confirmation above `confirm_above`;
+  `Invocation` gives the HTTP headers and the MCP `_meta`. Its tests have the TypeScript verifier decide on
+  them over both bindings, with `guardTool` for MCP. An example agent runs against the sandbox.
 - Python package for agents, in `python/` (#40), first part: canonical JSON and hashes, ES256 signing
   through a `Signer` (an in-memory key, or a KMS or HSM behind a small adapter), the mandate chain with
   `chain_hash`, mandate validation, and delegation with the attenuation rules checked before signing. Its
