@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- AWS KMS signer (#38): the package `plenipo-aws-kms`, in `aws-kms/`, turns a KMS key into an `ExternalSigner`
+  (`awsKmsSigner({ client, keyId })`), so delegations, invocations, request objects, status lists and audit log
+  records are signed by a key that never leaves KMS. ES256 with an `ECC_NIST_P256` key; the signing input
+  is sent as a digest. Tested against recorded KMS responses, and in CI against a KMS emulator, where a
+  delegation and an invocation signed in KMS are accepted by the verifier.
+  See docs/integration.md, section 9.
+
 ## 0.14.0 (14 December 2026)
 
 The agent package for Python, contributed by @lucarocchi (#40) and released on PyPI as `plenipo` 0.1.0, and

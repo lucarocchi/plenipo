@@ -1,0 +1,41 @@
+{
+  "name": "plenipo-aws-kms",
+  "version": "0.1.0",
+  "description": "Plenipo signer for keys held in AWS KMS: delegations, invocations, request objects and status lists signed by a key that never leaves the KMS",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "lib": "npm --prefix .. run build",
+    "build": "npm run lib --silent && tsc -p tsconfig.build.json",
+    "typecheck": "npm run lib --silent && tsc --noEmit",
+    "test": "npm run lib --silent && vitest run",
+    "record": "tsx scripts/record.ts"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-kms": "^3.0.0",
+    "plenipo": ">=0.14.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-kms": "^3.0.0",
+    "@types/node": "^26.6.11",
+    "plenipo": "file:..",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
