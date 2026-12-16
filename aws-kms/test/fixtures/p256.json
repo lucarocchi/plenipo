@@ -1,0 +1,43 @@
+{
+  "recordedWith": "local-kms (nsmithuk/local-kms, AWS KMS emulator)",
+  "alias": "alias/plenipo-recording-1797252075896",
+  "calls": [
+    {
+      "command": "GetPublicKeyCommand",
+      "input": {
+        "KeyId": "alias/plenipo-recording-1797252075896"
+      },
+      "output": {
+        "KeyId": "arn:aws:kms:eu-west-2:111122223333:key/50e03eee-931c-4797-9457-92ce96dde519",
+        "PublicKey": {
+          "$bytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECCbGid6fGHfWCLmujCLC/tdxTggAFXgv8nXVOilwCokSCPQN5y0N80AFl9ynw9xoLYRISaB1FZlTlJUDYccy/A=="
+        },
+        "CustomerMasterKeySpec": "ECC_NIST_P256",
+        "KeySpec": "ECC_NIST_P256",
+        "KeyUsage": "SIGN_VERIFY",
+        "SigningAlgorithms": [
+          "ECDSA_SHA_256"
+        ]
+      }
+    },
+    {
+      "command": "SignCommand",
+      "input": {
+        "KeyId": "arn:aws:kms:eu-west-2:111122223333:key/50e03eee-931c-4797-9457-92ce96dde519",
+        "Message": {
+          "$bytes": "IQltx1u+YuBt0UJrY1WEwykeHiXmkLxcEppOt+bwsPs="
+        },
+        "MessageType": "DIGEST",
+        "SigningAlgorithm": "ECDSA_SHA_256"
+      },
+      "output": {
+        "KeyId": "arn:aws:kms:eu-west-2:111122223333:key/50e03eee-931c-4797-9457-92ce96dde519",
+        "Signature": {
+          "$bytes": "MEUCIBP+MCuUzRe7O7wbvr6SUY7xVJyYy7p6lWmcSwuPiLQSAiEAl8/lfuOovd+JwvWQgrL6EzeztzmWgBGFgfPDORzqpgs="
+        },
+        "SigningAlgorithm": "ECDSA_SHA_256"
+      }
+    }
+  ],
+  "jws": "eyJhbGciOiJFUzI1NiIsInR5cCI6InRlc3Qrand0In0.eyJpc3MiOiJodHRwczovL3BsYXRmb3JtLmV4YW1wbGUiLCJwdXJwb3NlIjoicmVjb3JkZWQgS01TIHNpZ25hdHVyZSIsImlhdCI6MTc2NTcwMDAwMH0.E_4wK5TNF7s7vBu-vpJRjvFUnJjLunqVaZxLC4-ItBKXz-V-46i934nC9ZCCsvoTN7O3OZaAEYWB88M5HOqmCw"
+}

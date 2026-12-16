@@ -978,3 +978,41 @@ when { context.depth > 2 };
   streaming uploads or downloads.
 - Not implemented: chain by reference, request rate limiting, a database
   `StatusListStore` or `AuditStore`, conformance with any banking API standard.
+
+## 9. Keys in a KMS or HSM
+
+Wherever Plenipo signs (a delegation, an invocation, a request object, a status
+list, an audit log record) it takes either a WebCrypto private key or an
+`ExternalSigner`: an object that receives the JWS signing input and returns the
+signature, so the private key never leaves its keystore. `externalSignerFromDer`
+wraps a keystore that returns DER ECDSA signatures, which most do. When the
+signer declares its public key, every signature is verified against it before it
+is used, so a wrong key id fails at the signer and not at the verifier.
+
+For AWS KMS, the package `plenipo-aws-kms` (in `aws-kms/`) builds the signer
+from a key id or alias:
+
+```ts
+import { KMSClient } from '@aws-sdk/client-kms';
+import { awsKmsSigner } from 'plenipo-aws-kms';
+
+const signer = await awsKmsSigner({ client: new KMSClient({ region: 'eu-south-1' }), keyId: 'alias/plenipo-platform' });
+// signer.publicJwk is the key's public key: the agent key in a mandate, or the key to certify for request objects.
+const invocation = await createInvocation(signer, { chain, mandateId, action, aud });
+```
+
+The key needs key spec `ECC_NIST_P256` and key usage `SIGN_VERIFY` (any other
+key is refused when the signer is built; signatures are ES256), and the caller
+needs `kms:GetPublicKey` and `kms:Sign` on it, nothing else:
+
+```json
+{ "Effect": "Allow", "Action": ["kms:GetPublicKey", "kms:Sign"],
+  "Resource": "arn:aws:kms:eu-south-1:111122223333:key/<key id>" }
+```
+
+The public key is read once. Each signature is one `kms:Sign` call with the
+SHA-256 digest of the signing input (`MessageType: DIGEST`), so the 4096-byte
+limit on raw messages does not apply to large request objects and status lists.
+An alias is resolved when the signer is built: moving the alias to a new key
+takes effect with the next signer built, never halfway through its use. No
+`kid` is set unless you pass one, since the key ARN names the AWS account.

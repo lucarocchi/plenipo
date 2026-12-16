@@ -90,6 +90,29 @@ jobs:
           name: conformance-report
           path: conformance/report*.json
 
+  # The AWS KMS signer (#38), against a KMS emulator as a service container.
+  aws-kms:
+    runs-on: ubuntu-latest
+    services:
+      kms:
+        # AWS KMS emulator, no AWS account needed. moto is not used: it hashes a DIGEST message again.
+        image: nsmithuk/local-kms:3.11.7
+        ports: ['5006:8080']
+    env:
+      PLENIPO_TEST_KMS_ENDPOINT: http://127.0.0.1:5006
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm ci
+        working-directory: aws-kms
+      - run: npm run typecheck
+        working-directory: aws-kms
+      - run: npm test
+        working-directory: aws-kms
+
   # The verifier service (#37): tests against Postgres and Redis, then the container image.
   server:
     runs-on: ubuntu-latest
