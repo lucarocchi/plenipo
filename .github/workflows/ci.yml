@@ -90,7 +90,7 @@ jobs:
           name: conformance-report
           path: conformance/report*.json
 
-  # The verifier service (#37): tests against Postgres and Redis, then the container image.
+  # The AWS KMS signer (#38), against a KMS emulator as a service container.
   aws-kms:
     runs-on: ubuntu-latest
     services:
@@ -113,6 +113,7 @@ jobs:
       - run: npm test
         working-directory: aws-kms
 
+  # The verifier service (#37): tests against Postgres and Redis, then the container image.
   server:
     runs-on: ubuntu-latest
     services:

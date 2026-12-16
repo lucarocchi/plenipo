@@ -24,14 +24,16 @@ const signer = await awsKmsSigner({ client: new KMSClient({ region: 'eu-south-1'
 
 ## Tests
 
-`npm test` needs no AWS account and no network: it replays responses recorded from a KMS
-(`test/fixtures/p256.json`) and checks the requests the adapter sends. With a KMS endpoint it also signs for
-real, on all three curves, and runs an invocation through `verifyAuthorization`:
+`npm test` needs no AWS account and no network: it replays recorded responses and checks the requests the
+adapter sends. There are two recordings: `test/fixtures/p256.json`, from local-kms, and
+`test/fixtures/aws-eu-north-1.json`, from a real AWS KMS key (a small input, one over 4096 bytes, one with
+non-ASCII characters). With a KMS endpoint it also signs for real, checks that P-384 and P-521 keys are
+refused, and runs an invocation and a delegation through `verifyAuthorization`:
 
 ```sh
 docker run -d -p 5006:8080 nsmithuk/local-kms
 PLENIPO_TEST_KMS_ENDPOINT=http://127.0.0.1:5006 npm test
 ```
 
-To record the fixture again: `PLENIPO_KMS_ENDPOINT=http://127.0.0.1:5006 npm run record`.
+To record `p256.json` again: `PLENIPO_KMS_ENDPOINT=http://127.0.0.1:5006 npm run record`.
 moto (5.2, December 2026) cannot be used for either: it hashes a `DIGEST` message again before signing it.

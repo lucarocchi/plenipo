@@ -78,6 +78,55 @@ describe('awsKmsSigner, with responses recorded from a KMS', () => {
   });
 });
 
+describe('awsKmsSigner, with responses recorded from AWS KMS (eu-north-1)', () => {
+  const rec = JSON.parse(readFileSync(new URL('./fixtures/aws-eu-north-1.json', import.meta.url), 'utf8'));
+  const keyArn: string = rec.getPublicKey.KeyId;
+
+  /** Answers GetPublicKey, then each Sign with the recorded signature, after checking the request matches the recording. */
+  function awsReplay(entry: { digest: string; request: Record<string, string>; response: Record<string, string> }) {
+    const sent: string[] = [];
+    const client = {
+      send: async (cmd: Command) => {
+        sent.push(cmd.constructor.name);
+        if (cmd instanceof GetPublicKeyCommand) {
+          return { ...rec.getPublicKey, PublicKey: new Uint8Array(Buffer.from(rec.getPublicKey.PublicKey, 'base64')) };
+        }
+        if (cmd instanceof SignCommand) {
+          expect(cmd.input.KeyId).toBe(keyArn);
+          expect(cmd.input.MessageType).toBe(entry.request.MessageType);
+          expect(cmd.input.SigningAlgorithm).toBe(entry.request.SigningAlgorithm);
+          expect(Buffer.from(cmd.input.Message!).toString('base64')).toBe(entry.digest);
+          return { ...entry.response, Signature: new Uint8Array(Buffer.from(entry.response.Signature, 'base64')) };
+        }
+        throw new Error(`unexpected ${cmd.constructor.name}`);
+      },
+    };
+    return { client, sent };
+  }
+
+  for (const entry of rec.sign) {
+    it(`signs the "${entry.name}" input with the signature AWS returned`, async () => {
+      const { client, sent } = awsReplay(entry);
+      const signer = await awsKmsSigner({ client, keyId: keyArn });
+      const [h, p] = (entry.signingInput as string).split('.');
+      const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+      const payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+      // signCompactJwt rebuilds the signing input from header and payload; it must be the one AWS signed.
+      const jws = await signCompactJwt(payload, header, signer);
+      expect(jws.slice(0, jws.lastIndexOf('.'))).toBe(entry.signingInput);
+      expect(sent).toEqual(['GetPublicKeyCommand', 'SignCommand']);
+      const pub = createPublicKey({ key: Buffer.from(rec.getPublicKey.PublicKey, 'base64'), format: 'der', type: 'spki' });
+      const sig = Buffer.from(jws.slice(jws.lastIndexOf('.') + 1), 'base64url');
+      expect(sig).toHaveLength(64);
+      expect(verify('sha256', Buffer.from(entry.signingInput), { key: pub, dsaEncoding: 'ieee-p1363' }, sig)).toBe(true);
+    });
+  }
+
+  it('includes an input over the 4096 bytes KMS takes as a raw message', () => {
+    expect(rec.sign.some((e: { signingInput: string }) => Buffer.byteLength(e.signingInput) > 4096)).toBe(true);
+  });
+});
+
 describe('awsKmsSigner', () => {
   it('builds an ES256 signer that carries the public key KMS holds', async () => {
     const PublicKey = spki('P-256');

@@ -1011,8 +1011,8 @@ needs `kms:GetPublicKey` and `kms:Sign` on it, nothing else:
 ```
 
 The public key is read once. Each signature is one `kms:Sign` call with the
-SHA digest of the signing input (`MessageType: DIGEST`), so large request
-objects and status lists stay below the 4096-byte limit on raw messages. An
-alias is resolved when the signer is built: moving the alias to a new key takes
-effect at the next start, never halfway through a run. No `kid` is set unless
-you pass one, since the key ARN names the AWS account.
+SHA-256 digest of the signing input (`MessageType: DIGEST`), so the 4096-byte
+limit on raw messages does not apply to large request objects and status lists.
+An alias is resolved when the signer is built: moving the alias to a new key
+takes effect with the next signer built, never halfway through its use. No
+`kid` is set unless you pass one, since the key ARN names the AWS account.
