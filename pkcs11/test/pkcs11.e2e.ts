@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pkcs11js from 'pkcs11js';
@@ -70,13 +70,23 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
   };
 
   /** A session on the test token from a second copy of the library, as another part of an application would have. */
-  function admin(): { lib: PKCS11; session: Handle; done: () => void } {
+  function admin(): { lib: PKCS11; session: Handle; publicKeys: () => number; done: () => void } {
     const lib = new pkcs11js.PKCS11();
     lib.load(MODULE!);
-    lib.C_Initialize();
+    try {
+      lib.C_Initialize({ flags: pkcs11js.CKF_OS_LOCKING_OK });
+    } catch (e) {
+      if ((e as { code?: number }).code !== pkcs11js.CKR_CRYPTOKI_ALREADY_INITIALIZED) throw e;
+    }
     const slot = lib.C_GetSlotList(true).find((s) => lib.C_GetTokenInfo(s).label.trimEnd() === TOKEN)!;
     const session = lib.C_OpenSession(slot, pkcs11js.CKF_SERIAL_SESSION | pkcs11js.CKF_RW_SESSION);
-    return { lib, session, done: () => { lib.C_Finalize(); lib.close(); } };
+    const publicKeys = () => {
+      lib.C_FindObjectsInit(session, [{ type: pkcs11js.CKA_CLASS, value: pkcs11js.CKO_PUBLIC_KEY }]);
+      const n = lib.C_FindObjects(session, 100).length;
+      lib.C_FindObjectsFinal(session);
+      return n;
+    };
+    return { lib, session, publicKeys, done: () => { lib.C_Finalize(); lib.close(); } };
   }
 
   beforeAll(() => {
@@ -86,12 +96,12 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
 
     const lib = new pkcs11js.PKCS11();
     lib.load(MODULE!);
-    lib.C_Initialize();
+    lib.C_Initialize({ flags: pkcs11js.CKF_OS_LOCKING_OK });
     const free = lib.C_GetSlotList(true).find((s) => !lib.C_GetTokenInfo(s).label.trim())!;
     lib.C_InitToken(free, SO_PIN, TOKEN.padEnd(32)); // blank padded, as PKCS#11 says
     // SoftHSM moves an initialized token to a new slot, seen after the library is initialized again.
     lib.C_Finalize();
-    lib.C_Initialize();
+    lib.C_Initialize({ flags: pkcs11js.CKF_OS_LOCKING_OK });
     const slot = lib.C_GetSlotList(true).find((s) => lib.C_GetTokenInfo(s).label.trimEnd() === TOKEN)!;
     const session = lib.C_OpenSession(slot, pkcs11js.CKF_SERIAL_SESSION | pkcs11js.CKF_RW_SESSION);
     lib.C_Login(session, pkcs11js.CKU_SO, SO_PIN);
@@ -99,7 +109,7 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
     lib.C_Logout(session);
     lib.C_Login(session, pkcs11js.CKU_USER, PIN);
 
-    const ec = (label: string, id: string, params: Buffer, sign = true) => lib.C_GenerateKeyPair(
+    const ec = (label: string, id: string, params: Buffer, sign = true, always = false) => lib.C_GenerateKeyPair(
       session,
       { mechanism: pkcs11js.CKM_EC_KEY_PAIR_GEN },
       [
@@ -111,6 +121,7 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
         { type: pkcs11js.CKA_TOKEN, value: true }, { type: pkcs11js.CKA_PRIVATE, value: true },
         { type: pkcs11js.CKA_SENSITIVE, value: true }, { type: pkcs11js.CKA_SIGN, value: sign },
         { type: pkcs11js.CKA_LABEL, value: label }, { type: pkcs11js.CKA_ID, value: Buffer.from(id, 'hex') },
+        ...(always ? [{ type: pkcs11js.CKA_ALWAYS_AUTHENTICATE, value: true }] : []),
       ],
     );
     ec('agent', '01', P256_OID);
@@ -120,6 +131,12 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
     ec('twice', '05', P256_OID);
     ec('twice', '06', P256_OID);
     lib.C_DestroyObject(session, ec('no-public', '07', P256_OID).publicKey);
+    ec('always-pin', '09', P256_OID, true, true);
+    // 'mismatched': the private key of one pair, the public key of another.
+    lib.C_DestroyObject(session, ec('mismatched', '0a', P256_OID).publicKey);
+    lib.C_SetAttributeValue(session, ec('other-pair', '0b', P256_OID).publicKey, [
+      { type: pkcs11js.CKA_LABEL, value: 'mismatched' }, { type: pkcs11js.CKA_ID, value: Buffer.from('0a', 'hex') },
+    ]);
     lib.C_GenerateKeyPair(
       session,
       { mechanism: pkcs11js.CKM_RSA_PKCS_KEY_PAIR_GEN },
@@ -179,6 +196,8 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
     [{ keyLabel: 'no-sign' }, /does not allow signing/],
     [{ keyLabel: 'twice' }, /more than one private key with label "twice"/],
     [{ keyLabel: 'no-public' }, /no public key with label "no-public"/],
+    [{ keyLabel: 'always-pin' }, /needs the PIN for each signature/],
+    [{ keyLabel: 'mismatched' }, /are not a pair/],
     [{ keyLabel: 'agent', keyId: '02' }, /no private key with label "agent" and id 02/],
     [{ keyLabel: 'missing' }, /no private key with label "missing" on token "plenipo-test"/],
     [{ keyId: '1' }, /keyId must be hex/],
@@ -217,14 +236,53 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
       const signer = await open({ keyLabel: 'agent' });
       expect((await signCompactJwt({ n: 1 }, { alg: 'ES256' }, signer)).split('.')).toHaveLength(3);
       await signer.close();
-      // Still initialized: the other part of the application goes on using its session.
-      const template: Template = [{ type: pkcs11js.CKA_CLASS, value: pkcs11js.CKO_PUBLIC_KEY }];
-      other.lib.C_FindObjectsInit(other.session, template);
-      expect(other.lib.C_FindObjects(other.session, 10).length).toBeGreaterThan(0);
-      other.lib.C_FindObjectsFinal(other.session);
+      expect(other.publicKeys()).toBeGreaterThan(0); // the other code goes on using its session
     } finally {
       other.done();
     }
+  });
+
+  it('closing a signer leaves the library to code that started using it later', async () => {
+    const signer = await open({ keyLabel: 'agent' });
+    const other = admin();
+    try {
+      await signer.close();
+      expect(other.publicKeys()).toBeGreaterThan(0);
+    } finally {
+      other.done();
+    }
+  });
+
+  it('builds a signer after other code finalized the library', async () => {
+    const other = admin();
+    other.done(); // C_Finalize, under the library this package loaded earlier
+    const signer = await open({ keyLabel: 'agent' });
+    expect((await signCompactJwt({ n: 1 }, { alg: 'ES256' }, signer)).split('.')).toHaveLength(3);
+  });
+
+  it('treats two paths to the same library file as one library', async () => {
+    const link = join(dir, 'link-to-module.so');
+    symlinkSync(MODULE!, link);
+    const a = await open({ keyLabel: 'agent' });
+    const b = await open({ keyLabel: 'agent', module: link });
+    await a.close();
+    expect((await signCompactJwt({ n: 1 }, { alg: 'ES256' }, b)).split('.')).toHaveLength(3);
+  });
+
+  it('closing twice waits for the same close', async () => {
+    const signer = await open({ keyLabel: 'agent' });
+    const pending = signCompactJwt({ n: 1 }, { alg: 'ES256' }, signer);
+    const [first, second] = [signer.close(), signer.close()];
+    expect(first).toBe(second);
+    await first;
+    expect((await pending).split('.')).toHaveLength(3); // asked for before close: still signed
+  });
+
+  it('does not check the PIN again while another session of the process is logged in to the token', async () => {
+    // PKCS#11 login is per token and application: documented in the README, tested so a change is noticed.
+    await open({ keyLabel: 'agent' });
+    const second = await open({ keyLabel: 'platform', pin: 'not-the-pin' });
+    expect((await signCompactJwt({ n: 1 }, { alg: 'ES256' }, second)).split('.')).toHaveLength(3);
   });
 
   it('an agent whose key is on the token is authorised end to end', async () => {
