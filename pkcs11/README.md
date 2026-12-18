@@ -29,12 +29,16 @@ await signer.close();
 - The key must be the only one that matches `keyLabel` and/or `keyId`.
 - Signatures on one signer run one at a time, as a PKCS#11 session holds one operation. For more in
   parallel, build more signers on the same key.
-- `close()` closes the session. The library is loaded and initialized once per process (with
-  `CKF_OS_LOCKING_OK`, since signatures run on worker threads) and never finalized, so closing a signer does
-  not affect other signers or other code that uses the same library.
+- `close()` closes the session, and resolves without error when the session is already gone. The library
+  is loaded and initialized once per process (with `CKF_OS_LOCKING_OK`, since signatures run on worker
+  threads) and never finalized, so closing a signer does not affect other signers or other code that uses
+  the same library. If other code initialized the library first without `CKF_OS_LOCKING_OK`, signatures
+  still run on worker threads and nothing guarantees the library locks its own state: initialize it with
+  that flag, or let this package initialize it.
 - The PIN: PKCS#11 login is per token and per process. While another session of the process is logged in
   to the token, a new signer is not asked for the PIN again, so a wrong PIN is noticed only in a process
-  where no other session is logged in.
+  where no other session is logged in. A wrong PIN uses up one of the token's attempts, and after a few
+  the token locks: do not build the signer again after `CKR_PIN_INCORRECT` without fixing the PIN.
 - A signer does not reconnect: after its session is lost (token removed, HSM failover, a session timeout, or
   other code logging out), every signature fails. Build a new signer.
 - No `kid` in the JWS header unless you pass `kid`.

@@ -1,6 +1,6 @@
 # Changelog of plenipo-pkcs11
 
-## Unreleased
+## 0.1.0
 
 First version (#39). `pkcs11Signer({ module, token, pin, keyLabel, keyId })` turns a P-256 key held in an HSM
 or token reached through PKCS#11 into a Plenipo `ExternalSigner`: ES256 signatures with `CKM_ECDSA` over the

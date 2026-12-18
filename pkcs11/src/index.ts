@@ -68,6 +68,15 @@ function openModule(path: string): PKCS11 {
   return lib;
 }
 
+/** What C_CloseSession returns when the session is already gone: token removed, library finalized. */
+const SESSION_GONE = [
+  pkcs11js.CKR_SESSION_HANDLE_INVALID,
+  pkcs11js.CKR_SESSION_CLOSED,
+  pkcs11js.CKR_CRYPTOKI_NOT_INITIALIZED,
+  pkcs11js.CKR_DEVICE_REMOVED,
+  pkcs11js.CKR_TOKEN_NOT_PRESENT,
+];
+
 function isCode(e: unknown, code: number): boolean {
   return e instanceof Error && (e as { code?: unknown }).code === code;
 }
@@ -200,7 +209,14 @@ export async function pkcs11Signer(opts: Pkcs11SignerOptions): Promise<Pkcs11Sig
       },
       close() {
         closed = true;
-        closing ??= queue.then(() => lib.C_CloseSession(session));
+        closing ??= queue.then(() => {
+          try {
+            lib.C_CloseSession(session);
+          } catch (e) {
+            // Nothing left to close: the session ended with the token or the library.
+            if (!SESSION_GONE.some((code) => isCode(e, code))) throw e;
+          }
+        });
         return closing;
       },
     };

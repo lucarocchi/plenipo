@@ -260,6 +260,17 @@ describe.skipIf(!MODULE)('pkcs11Signer against SoftHSM', () => {
     expect((await signCompactJwt({ n: 1 }, { alg: 'ES256' }, signer)).split('.')).toHaveLength(3);
   });
 
+  it('closes without error a signer whose session ended when other code finalized the library', async () => {
+    const signer = await open({ keyLabel: 'agent' });
+    const other = admin();
+    other.done(); // C_Finalize: every session of the process on this library ends
+    await expect(signCompactJwt({ n: 1 }, { alg: 'ES256' }, signer)).rejects.toThrow();
+    await expect(signer.close()).resolves.toBeUndefined();
+    // and a new signer, as the README says to build, works
+    const again = await open({ keyLabel: 'agent' });
+    expect((await signCompactJwt({ n: 2 }, { alg: 'ES256' }, again)).split('.')).toHaveLength(3);
+  });
+
   it('treats two paths to the same library file as one library', async () => {
     const link = join(dir, 'link-to-module.so');
     symlinkSync(MODULE!, link);
